@@ -1,0 +1,45 @@
+#pragma once
+#include <algorithm>
+#include <cctype>
+#include <string>
+#include <unordered_set>
+#include <vector>
+#include "rag/SearchIndex.h"
+using namespace std;
+
+struct QuizRequest {
+    bool isQuiz = false;
+    int count = 5;
+    vector<string> topics;  // empty means all the notes
+};
+
+// "Make 3 questions on linked list and stack" -> quiz, 3 questions, {"linked list", "stack"}
+inline QuizRequest readQuizRequest(const string& message) {
+    static const unordered_set<string> actions = {
+        "ask", "make", "create", "generate", "give", "start", "take", "test", "want", "need"};
+    static const unordered_set<string> fillers = {
+        "quiz", "quizzes", "question", "questions", "mcq", "mcqs", "please", "now", "some",
+        "topic", "topics", "related", "all", "everything", "notes", "let", "s", "us"};
+
+    QuizRequest request;
+    bool saysQuiz = false, saysQuestion = false, hasAction = false;
+    string topic;
+    for (const string& word : tokenize(message)) {
+        if (word == "quiz" || word == "quizzes" || word == "mcq" || word == "mcqs") saysQuiz = true;
+        if (word == "question" || word == "questions") saysQuestion = true;
+
+        if (word == "and" || word == "or") {  // the next words are another topic
+            if (!topic.empty()) request.topics.push_back(topic);
+            topic.clear();
+        } else if (all_of(word.begin(), word.end(), [](unsigned char c) { return isdigit(c); })) {
+            if (word.size() <= 2) request.count = max(1, min(20, stoi(word)));
+        } else if (actions.count(word)) {
+            hasAction = true;
+        } else if (!fillers.count(word) && !isStopWord(word)) {
+            topic += (topic.empty() ? "" : " ") + word;
+        }
+    }
+    if (!topic.empty()) request.topics.push_back(topic);
+    request.isQuiz = saysQuiz || (saysQuestion && hasAction);
+    return request;
+}
