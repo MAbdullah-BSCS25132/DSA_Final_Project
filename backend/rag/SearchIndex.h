@@ -26,20 +26,41 @@ inline vector<string> tokenize(const string& text) {
     return tokens;
 }
 
+// Common words that say nothing about the topic of a question.
+inline bool isStopWord(const string& word) {
+    static const unordered_set<string> stopWords = {
+        "a", "an", "the", "is", "are", "was", "were", "be", "been", "am", "it", "its",
+        "this", "that", "these", "those", "of", "in", "on", "at", "to", "for", "from",
+        "by", "with", "about", "between", "and", "or", "but", "not", "if", "as", "so",
+        "what", "which", "who", "when", "where", "why", "how", "do", "does", "did",
+        "can", "could", "will", "would", "should", "has", "have", "had", "i", "me",
+        "my", "we", "you", "your", "they", "their", "there", "use", "used", "uses",
+        "using", "work", "works", "explain", "define", "describe", "tell", "give"};
+    return stopWords.count(word) > 0;
+}
+
 class SearchIndex {
     // word -> (chunkId -> how many times the word appears in that chunk)
     unordered_map<string, unordered_map<int, int>> index;
+    // joined word -> its two parts, so "linkedlist" also finds "linked list"
+    unordered_map<string, pair<string, string>> joinedWords;
     vector<int> chunkLength;  // words in each chunk
     double averageLength = 0;
 
 public:
     void build(const vector<Chunk>& chunks) {
         index.clear();
+        joinedWords.clear();
         chunkLength.clear();
         double total = 0;
         for (size_t id = 0; id < chunks.size(); id++) {
             vector<string> tokens = tokenize(chunks[id].text);
-            for (const string& t : tokens) index[t][(int)id]++;
+            for (size_t i = 0; i < tokens.size(); i++) {
+                if (isStopWord(tokens[i])) continue;
+                index[tokens[i]][(int)id]++;
+                if (i + 1 < tokens.size() && !isStopWord(tokens[i + 1]))
+                    joinedWords[tokens[i] + tokens[i + 1]] = {tokens[i], tokens[i + 1]};
+            }
             chunkLength.push_back((int)tokens.size());
             total += tokens.size();
         }
@@ -52,8 +73,16 @@ public:
         double n = (double)chunkLength.size();
         unordered_map<int, double> scores;
 
-        vector<string> tokens = tokenize(question);
-        unordered_set<string> uniqueWords(tokens.begin(), tokens.end());
+        unordered_set<string> uniqueWords;
+        for (const string& word : tokenize(question)) {
+            auto joined = joinedWords.find(word);
+            if (index.count(word) == 0 && joined != joinedWords.end()) {
+                uniqueWords.insert(joined->second.first);
+                uniqueWords.insert(joined->second.second);
+            } else {
+                uniqueWords.insert(word);
+            }
+        }
         for (const string& word : uniqueWords) {
             auto it = index.find(word);
             if (it == index.end()) continue;
