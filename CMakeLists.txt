@@ -46,8 +46,13 @@ target_include_directories(tests_engine PRIVATE tests/common)
 target_link_libraries(tests_engine PRIVATE ds engine)
 add_test(NAME tests_engine COMMAND tests_engine)
 
-add_executable(tests_platform tests/platform/test_main.cpp
+add_executable(tests_platform tests/platform/test_main.cpp tests/platform/test_stack.cpp
   tests/common/test_binaryfile.cpp tests/common/test_shared_ds.cpp)
 target_include_directories(tests_platform PRIVATE tests/common)
 target_link_libraries(tests_platform PRIVATE ds platform)
 add_test(NAME tests_platform COMMAND tests_platform)
+
+# Real (hand-written) Stack, always tested directly, whatever USE_STUB_DS is.
+add_executable(tests_stack_real tests/platform/test_stack_main.cpp tests/platform/test_stack.cpp)
+target_include_directories(tests_stack_real PRIVATE tests/common ${CMAKE_SOURCE_DIR}/backend)
+add_test(NAME tests_stack_real COMMAND tests_stack_real)

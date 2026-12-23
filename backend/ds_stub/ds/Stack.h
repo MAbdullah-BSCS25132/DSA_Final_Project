@@ -18,8 +18,16 @@ public:
         return x;
     }
 
-    T& top() { return s.top(); }
-    const T& top() const { return s.top(); }
+    T& top() {
+        if (s.empty()) throw std::out_of_range("Stack is empty");
+        return s.top();
+    }
+
+    const T& top() const {
+        if (s.empty()) throw std::out_of_range("Stack is empty");
+        return s.top();
+    }
+
     size_t size() const { return s.size(); }
     bool empty() const { return s.empty(); }
 };
