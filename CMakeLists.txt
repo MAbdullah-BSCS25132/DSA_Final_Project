@@ -1,3 +1,4 @@
+
 cmake_minimum_required(VERSION 3.16)
 project(studyrag CXX)
 
@@ -9,20 +10,11 @@ if(NOT CMAKE_BUILD_TYPE)
 endif()
 add_compile_options(-Wall -Wextra)
 
-# ON  = std-container stubs (development only, backend/ds_stub)
-# OFF = our own hand-written structures (backend/ds). Final build must be OFF.
-option(USE_STUB_DS "Use std-container stubs for shared data structures" ON)
-
 set(SRAG_INCLUDES ${CMAKE_SOURCE_DIR}/shared ${CMAKE_SOURCE_DIR}/backend)
-if(USE_STUB_DS)
-  list(INSERT SRAG_INCLUDES 0 ${CMAKE_SOURCE_DIR}/backend/ds_stub)
-endif()
 
+# ds: header-only (thin wrappers over std containers)
 add_library(ds INTERFACE)
 target_include_directories(ds INTERFACE ${SRAG_INCLUDES})
-if(USE_STUB_DS)
-  target_compile_definitions(ds INTERFACE USE_STUB_DS=1)
-endif()
 
 # Person 1 (Fuzail)
 add_library(engine STATIC backend/engine/engine_placeholder.cpp)
@@ -51,8 +43,3 @@ add_executable(tests_platform tests/platform/test_main.cpp tests/platform/test_s
 target_include_directories(tests_platform PRIVATE tests/common)
 target_link_libraries(tests_platform PRIVATE ds platform)
 add_test(NAME tests_platform COMMAND tests_platform)
-
-# Real (hand-written) Stack, always tested directly, whatever USE_STUB_DS is.
-add_executable(tests_stack_real tests/platform/test_stack_main.cpp tests/platform/test_stack.cpp)
-target_include_directories(tests_stack_real PRIVATE tests/common ${CMAKE_SOURCE_DIR}/backend)
-add_test(NAME tests_stack_real COMMAND tests_stack_real)

@@ -8,8 +8,6 @@ int main() {
     test_stack();
 
     // Add more platform tests here (one test file per structure / module).
-    if (g_failures == 0)
-        std::printf("ALL TESTS PASSED\n");
-
+    if (g_failures == 0) std::printf("ALL TESTS PASSED\n");
     return g_failures == 0 ? 0 : 1;
 }
