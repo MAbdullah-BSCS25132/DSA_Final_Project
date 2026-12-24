@@ -182,6 +182,14 @@ public:
         }
     }
         // Every (chunkId, topic) that has a question.
+       
+    vector<pair<string, string>> topicSentences() const {
+        vector<pair<string, string>> list;
+        for (const Item& item : definitions) list.push_back({item.topic, item.about});
+        for (const Item& item : keywords) list.push_back({item.topic, item.about});
+        return list;
+    }
+
     vector<pair<int, string>> topicList() const {
         vector<pair<int, string>> list;
         for (const Item& item : definitions) list.push_back({item.chunkId, item.topic});

@@ -4,6 +4,7 @@
 #include "quiz/QuizRequest.h"
 #include "rag/Library.h"
 #include "quiz/ShortAnswer.h"
+#include "rag/TopicGraph.h"
 #include "rag/AnswerEngine.h"
 #include "storage/Storage.h"
 
@@ -94,6 +95,36 @@ bool startsWith(const string& message, const string& command, string& rest) {
     rest = message.substr(command.size());
     return true;
 }
+// "What is related to stack?", "path from stack to deadlock", "show topics"
+// Returns false if the message is about something else.
+bool answerFromGraph(const TopicGraph& graph, const string& message) {
+    string text;
+    for (const string& word : tokenize(message)) text += (text.empty() ? "" : " ") + word;
+
+    for (const string& phrase : {string("related to "), string("related with "), string("connected to "),
+                                 string("connected with "), string("linked to "), string("linked with ")}) {
+        size_t start = text.find(phrase);
+        if (start == string::npos) continue;
+        string topic;  // without words like "the"
+        for (const string& word : tokenize(text.substr(start + phrase.size())))
+            if (!isStopWord(word)) topic += (topic.empty() ? "" : " ") + word;
+        if (graph.find(topic) == -1 && phrase != "related to ") return false;  // let the AI try
+        graph.printRelated(topic);
+        return true;
+    }
+
+    size_t to = text.find(" to ");
+    if (text.rfind("path from ", 0) == 0 && to != string::npos && to > 10) {
+        graph.printPath(text.substr(10, to - 10), text.substr(to + 4));
+        return true;
+    }
+    if (text == "show topics" || text == "show my topics" || text == "show topic graph") {
+        graph.print();
+        return true;
+    }
+    return false;
+}
+
 
 bool isNotesRequest(const string& message) {
     vector<string> words = tokenize(message);
@@ -120,6 +151,8 @@ int main() {
     AnswerEngine engine(library.all(), index, model);
     QuizMaker maker(library.all());
     Performance performance("data/performance.bin");
+    TopicGraph graph;
+    graph.build(maker.topicSentences(), maker.topicList(), library.all());
 
     library.print();
         cout << "\nThings you can type:\n"
@@ -127,6 +160,9 @@ int main() {
          << "  make a quiz on <topic>   e.g. make a quiz on linked list\n"
          << "  ask me short questions   e.g. ask me 3 short questions on stack\n"
          << "  show my performance      see your weak topics\n"
+         << "  related to <topic>       e.g. what is related to stack?\n"
+         << "  path from <a> to <b>     e.g. path from stack to deadlock\n"
+         << "  show topics              see how your topics connect\n"
          << "  add <file>               e.g. add data/os.txt\n"
          << "  remove <name>            e.g. remove os\n"
          << "  show my notes            list your notes\n"
@@ -141,6 +177,7 @@ int main() {
             if (changed) {  // search and quizzes must see the new notes
                 index.build(library.all());
                 maker = QuizMaker(library.all());
+                graph.build(maker.topicSentences(), maker.topicList(), library.all());
             }
             continue;
         }
@@ -153,6 +190,8 @@ int main() {
         if (request.isShort) runShortQuiz(maker, performance, request);
         else if (request.isQuiz) runQuiz(maker, performance, request);
         else if (isPerformanceRequest(message)) performance.print();
+        else if (answerFromGraph(graph, message)) continue;
         else printAnswer(engine.ask(message), library.all());
+        
     }
 }
