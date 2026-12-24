@@ -156,6 +156,7 @@ public:
         unordered_set<string> seen;  // chunks overlap, so skip repeated sentences
         string subject;              // what the current paragraph is about
         for (size_t id = 0; id < chunks.size(); id++) {
+            if (id > 0 && chunks[id].title != chunks[id - 1].title) subject.clear();
             for (const string& sentence : splitSentences(chunks[id].text)) {
                 if (!seen.insert(sentence).second) continue;
                 Item item{(int)id, chunks[id].title, "", "", ""};

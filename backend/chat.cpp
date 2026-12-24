@@ -2,6 +2,7 @@
 #include "quiz/Performance.h"
 #include "quiz/QuizMaker.h"
 #include "quiz/QuizRequest.h"
+#include "rag/Library.h"
 #include "rag/AnswerEngine.h"
 #include "storage/Storage.h"
 
@@ -44,30 +45,71 @@ void runQuiz(QuizMaker& maker, Performance& performance, const QuizRequest& requ
     performance.print();
 }
 
+// "add data/os.txt" starts with "add " -> rest is "data/os.txt"
+bool startsWith(const string& message, const string& command, string& rest) {
+    if (message.size() <= command.size()) return false;
+    for (size_t i = 0; i < command.size(); i++)
+        if (tolower((unsigned char)message[i]) != command[i]) return false;
+    rest = message.substr(command.size());
+    return true;
+}
+
+bool isNotesRequest(const string& message) {
+    vector<string> words = tokenize(message);
+    if (words.empty() || words.size() > 3 || words.back() != "notes") return false;
+    return words[0] == "my" || words[0] == "show" || words[0] == "list";
+}
+
+void printAnswer(const Answer& answer, const vector<Chunk>& chunks) {
+    cout << "StudyRAG: " << answer.text << "\n";
+    vector<string> titles;
+    for (int id : answer.sources)
+        if (find(titles.begin(), titles.end(), chunks[id].title) == titles.end())
+            titles.push_back(chunks[id].title);
+    for (size_t i = 0; i < titles.size(); i++)
+        cout << (i == 0 ? "Notes used: " : ", ") << titles[i];
+    if (!titles.empty()) cout << "\n";
+}
+
 int main() {
-    vector<Chunk> chunks;
-    if (!loadChunks("data/chunks.bin", chunks)) {
-        cout << "Run test_storage first to create data/chunks.bin\n";
-        return 1;
-    }
+    Library library("data/chunks.bin");
     SearchIndex index;
-    index.build(chunks);
+    index.build(library.all());
     PythonModel model;
-    AnswerEngine engine(chunks, index, model);
-    QuizMaker maker(chunks);
+    AnswerEngine engine(library.all(), index, model);
+    QuizMaker maker(library.all());
     Performance performance("data/performance.bin");
 
-    cout << "Ask a question, or say something like: make a quiz on linked list\n";
-    string message;
+    library.print();
+        cout << "\nThings you can type:\n"
+         << "  Any question             e.g. what is a stack?\n"
+         << "  make a quiz on <topic>   e.g. make a quiz on linked list\n"
+         << "  show my performance      see your weak topics\n"
+         << "  add <file>               e.g. add data/os.txt\n"
+         << "  remove <name>            e.g. remove os\n"
+         << "  show my notes            list your notes\n"
+         << "  exit                     close the chat\n";
+
+    string message, rest;
     while (cout << "\nYou: " && getline(cin, message) && message != "exit") {
-        QuizRequest request = readQuizRequest(message);
-        if (request.isQuiz) {
-            runQuiz(maker, performance, request);
-        } else if (isPerformanceRequest(message)) {
-            performance.print();
-        } else {
-            Answer answer = engine.ask(message);
-            cout << "StudyRAG: " << answer.text << "\n";
+        if (tokenize(message).empty()) continue;
+        bool isAdd = startsWith(message, "add ", rest);
+        if (isAdd || startsWith(message, "remove ", rest)) {
+            bool changed = isAdd ? library.add(rest) : library.remove(rest);
+            if (changed) {  // search and quizzes must see the new notes
+                index.build(library.all());
+                maker = QuizMaker(library.all());
+            }
+            continue;
         }
+        if (isNotesRequest(message)) {
+            library.print();
+            continue;
+        }
+
+        QuizRequest request = readQuizRequest(message);
+        if (request.isQuiz) runQuiz(maker, performance, request);
+        else if (isPerformanceRequest(message)) performance.print();
+        else printAnswer(engine.ask(message), library.all());
     }
 }
