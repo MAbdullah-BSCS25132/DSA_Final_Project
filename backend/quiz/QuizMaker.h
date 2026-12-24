@@ -33,6 +33,12 @@ inline vector<string> splitSentences(const string& text) {
     }
     return sentences;
 }
+struct ShortQuestion {
+    int chunkId;
+    string topic;
+    string subject;    // "stack"
+    string fromNotes;  // "Stack follows the last in, first out rule."
+};
 
 class QuizMaker {
     struct Item {
@@ -182,18 +188,38 @@ public:
         for (const Item& item : keywords) list.push_back({item.chunkId, item.topic});
         return list;
     }
-    // No topics means a quiz on everything. May return fewer than count questions.
+       // No topics means a quiz on everything. May return fewer than count questions.
     // Up to 60% of the questions come from weak topics, or all of them if onlyWeak.
     vector<QuizItem> makeQuiz(int count = 5, const vector<string>& topics = {},
                               const vector<string>& weak = {}, bool onlyWeak = false) {
         vector<QuizItem> all;
         addQuestions(all, definitions, topics, definitions.size());
         addQuestions(all, keywords, topics, definitions.size() + keywords.size());
+        return favourWeak(all, (size_t)count, weak, onlyWeak);
+    }
 
-        size_t total = (size_t)count;
+    // Questions the student answers in their own words.
+    vector<ShortQuestion> makeShortQuestions(int count = 5, const vector<string>& topics = {},
+                                             const vector<string>& weak = {}, bool onlyWeak = false) {
+        vector<Item> items = definitions;
+        shuffle(items.begin(), items.end(), rng);
+        vector<ShortQuestion> all;
+        unordered_set<string> asked;
+        for (const Item& item : items) {
+            if (!matches(item, topics) || !asked.insert(lower(item.answer)).second) continue;
+            string sentence = item.answer + item.text.substr(5);  // put the answer back in the blank
+            sentence[0] = (char)toupper((unsigned char)sentence[0]);
+            all.push_back({item.chunkId, item.topic, item.answer, sentence});
+        }
+        return favourWeak(all, (size_t)count, weak, onlyWeak);
+    }
+
+private:
+    template <class Q>
+    static vector<Q> favourWeak(const vector<Q>& all, size_t total, const vector<string>& weak, bool onlyWeak) {
         size_t weakLimit = onlyWeak ? total : (total * 3 + 4) / 5;
-        vector<QuizItem> quiz, others;
-        for (const QuizItem& q : all) {
+        vector<Q> quiz, others;
+        for (const Q& q : all) {
             bool isWeak = find(weak.begin(), weak.end(), q.topic) != weak.end();
             if (isWeak && quiz.size() < weakLimit) quiz.push_back(q);
             else others.push_back(q);

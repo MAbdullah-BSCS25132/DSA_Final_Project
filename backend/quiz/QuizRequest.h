@@ -11,6 +11,7 @@ struct QuizRequest {
     bool isQuiz = false;
     int count = 5;
     bool onlyWeak = false;  // "quiz me on my weak topics"
+    bool isShort = false;   // "ask me short questions on stack"
     vector<string> topics;  // empty means all the notes
 };
 
@@ -21,14 +22,15 @@ inline QuizRequest readQuizRequest(const string& message) {
     static const unordered_set<string> fillers = {
         "quiz", "quizzes", "question", "questions", "mcq", "mcqs", "please", "now", "some",
         "topic", "topics", "related", "all", "everything", "notes", "let", "s", "us",
-        "area", "areas"};
+        "area", "areas", "short", "written", "answer", "answers", "evaluate", "check", "mark"};
 
     QuizRequest request;
-    bool saysQuiz = false, saysQuestion = false, hasAction = false;
+    bool saysQuiz = false, saysQuestion = false, hasAction = false, saysShort = false;
     string topic;
     for (const string& word : tokenize(message)) {
         if (word == "quiz" || word == "quizzes" || word == "mcq" || word == "mcqs") saysQuiz = true;
         if (word == "question" || word == "questions") saysQuestion = true;
+        if (word == "short" || word == "written") saysShort = true;
 
         if (word == "and" || word == "or") {  // the next words are another topic
             if (!topic.empty()) request.topics.push_back(topic);
@@ -44,7 +46,8 @@ inline QuizRequest readQuizRequest(const string& message) {
         }
     }
     if (!topic.empty()) request.topics.push_back(topic);
-    request.isQuiz = saysQuiz || (saysQuestion && hasAction);
+    request.isShort = saysShort && saysQuestion;
+    request.isQuiz = saysQuiz || request.isShort || (saysQuestion && hasAction);
     return request;
 }
 
