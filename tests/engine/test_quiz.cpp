@@ -10,7 +10,7 @@ int main() {
     }
 
     QuizMaker maker(chunks);
-    vector<Question> quiz = maker.makeQuiz(5);
+    vector<QuizItem> quiz = maker.makeQuiz(5);
     if (quiz.empty()) {
         cout << "These notes are too short for a quiz\n";
         return 1;
@@ -18,7 +18,7 @@ int main() {
 
     int score = 0;
     for (size_t i = 0; i < quiz.size(); i++) {
-        const Question& q = quiz[i];
+        const QuizItem& q = quiz[i];
         cout << "\nQ" << i + 1 << ". " << q.text << "\n";
         for (size_t j = 0; j < q.options.size(); j++)
             cout << "  " << (char)('A' + j) << ") " << q.options[j] << "\n";

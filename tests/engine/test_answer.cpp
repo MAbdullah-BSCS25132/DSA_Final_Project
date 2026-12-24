@@ -15,7 +15,7 @@ int main() {
 
     string question;
     while (cout << "\nAsk a question (or exit): " && getline(cin, question) && question != "exit") {
-        Answer answer = engine.ask(question);
+        RagAnswer answer = engine.ask(question);
         cout << "Answer: " << answer.text << "\nSources:";
         for (int id : answer.sources) cout << " chunk " << id;
         cout << "\n";

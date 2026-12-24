@@ -12,7 +12,7 @@ void runQuiz(QuizMaker& maker, Performance& performance, const QuizRequest& requ
         cout << "You have no weak topics yet. Say \"quiz me\" to practise everything.\n";
         return;
     }
-    vector<Question> quiz = maker.makeQuiz(request.count, request.topics, weak, request.onlyWeak);
+    vector<QuizItem> quiz = maker.makeQuiz(request.count, request.topics, weak, request.onlyWeak);
     if (quiz.empty()) {
         cout << "Your notes do not have enough about this for a quiz.\n";
         return;
@@ -22,7 +22,7 @@ void runQuiz(QuizMaker& maker, Performance& performance, const QuizRequest& requ
 
     int score = 0;
     for (size_t i = 0; i < quiz.size(); i++) {
-        const Question& q = quiz[i];
+        const QuizItem& q = quiz[i];
         cout << "\nQ" << i + 1 << ". " << q.text << "\n";
         for (size_t j = 0; j < q.options.size(); j++)
             cout << "  " << (char)('A' + j) << ") " << q.options[j] << "\n";
@@ -60,7 +60,7 @@ bool isNotesRequest(const string& message) {
     return words[0] == "my" || words[0] == "show" || words[0] == "list";
 }
 
-void printAnswer(const Answer& answer, const vector<Chunk>& chunks) {
+void printAnswer(const RagAnswer& answer, const vector<Chunk>& chunks) {
     cout << "StudyRAG: " << answer.text << "\n";
     vector<string> titles;
     for (int id : answer.sources)

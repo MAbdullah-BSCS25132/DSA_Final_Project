@@ -5,7 +5,7 @@
 #include "rag/SearchIndex.h"
 using namespace std;
 
-struct Answer {
+struct RagAnswer {
     string text;
     vector<int> sources;  // chunk ids the answer came from
 };
@@ -34,8 +34,8 @@ public:
     AnswerEngine(const vector<Chunk>& chunks, const SearchIndex& index, LanguageModel& model)
         : chunks(chunks), index(index), model(model) {}
 
-    Answer ask(const string& question, int topK = 2) {
-        Answer answer;
+    RagAnswer ask(const string& question, int topK = 2) {
+        RagAnswer answer;
         vector<SearchResult> results = index.search(question, topK);
         if (results.empty()) {
             answer.text = "Your notes do not cover this.";

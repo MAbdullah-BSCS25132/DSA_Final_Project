@@ -10,7 +10,7 @@
 #include "rag/SearchIndex.h"
 using namespace std;
 
-struct Question {
+struct QuizItem {
     int chunkId;
     string topic;
     string text;             // "_____ follows the last in, first out rule."
@@ -126,7 +126,7 @@ class QuizMaker {
         return true;
     }
 
-    void addQuestions(vector<Question>& quiz, vector<Item> items,
+    void addQuestions(vector<QuizItem>& quiz, vector<Item> items,
                       const vector<string>& topics, size_t count) {
         vector<string> answers;
         for (const Item& item : items) answers.push_back(item.answer);
@@ -175,19 +175,25 @@ public:
             }
         }
     }
-
+        // Every (chunkId, topic) that has a question.
+    vector<pair<int, string>> topicList() const {
+        vector<pair<int, string>> list;
+        for (const Item& item : definitions) list.push_back({item.chunkId, item.topic});
+        for (const Item& item : keywords) list.push_back({item.chunkId, item.topic});
+        return list;
+    }
     // No topics means a quiz on everything. May return fewer than count questions.
     // Up to 60% of the questions come from weak topics, or all of them if onlyWeak.
-    vector<Question> makeQuiz(int count = 5, const vector<string>& topics = {},
+    vector<QuizItem> makeQuiz(int count = 5, const vector<string>& topics = {},
                               const vector<string>& weak = {}, bool onlyWeak = false) {
-        vector<Question> all;
+        vector<QuizItem> all;
         addQuestions(all, definitions, topics, definitions.size());
         addQuestions(all, keywords, topics, definitions.size() + keywords.size());
 
         size_t total = (size_t)count;
         size_t weakLimit = onlyWeak ? total : (total * 3 + 4) / 5;
-        vector<Question> quiz, others;
-        for (const Question& q : all) {
+        vector<QuizItem> quiz, others;
+        for (const QuizItem& q : all) {
             bool isWeak = find(weak.begin(), weak.end(), q.topic) != weak.end();
             if (isWeak && quiz.size() < weakLimit) quiz.push_back(q);
             else others.push_back(q);
