@@ -1,2 +1,6 @@
-data/*.bin
-.venv/
+build*/
+data/*
+!data/.gitkeep
+*.bin
+*.log
+*.huf
