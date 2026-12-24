@@ -10,6 +10,7 @@ using namespace std;
 struct QuizRequest {
     bool isQuiz = false;
     int count = 5;
+    bool onlyWeak = false;  // "quiz me on my weak topics"
     vector<string> topics;  // empty means all the notes
 };
 
@@ -19,7 +20,8 @@ inline QuizRequest readQuizRequest(const string& message) {
         "ask", "make", "create", "generate", "give", "start", "take", "test", "want", "need"};
     static const unordered_set<string> fillers = {
         "quiz", "quizzes", "question", "questions", "mcq", "mcqs", "please", "now", "some",
-        "topic", "topics", "related", "all", "everything", "notes", "let", "s", "us"};
+        "topic", "topics", "related", "all", "everything", "notes", "let", "s", "us",
+        "area", "areas"};
 
     QuizRequest request;
     bool saysQuiz = false, saysQuestion = false, hasAction = false;
@@ -33,6 +35,8 @@ inline QuizRequest readQuizRequest(const string& message) {
             topic.clear();
         } else if (all_of(word.begin(), word.end(), [](unsigned char c) { return isdigit(c); })) {
             if (word.size() <= 2) request.count = max(1, min(20, stoi(word)));
+        } else if (word == "weak" || word == "weakest") {
+            request.onlyWeak = true;
         } else if (actions.count(word)) {
             hasAction = true;
         } else if (!fillers.count(word) && !isStopWord(word)) {
@@ -42,4 +46,16 @@ inline QuizRequest readQuizRequest(const string& message) {
     if (!topic.empty()) request.topics.push_back(topic);
     request.isQuiz = saysQuiz || (saysQuestion && hasAction);
     return request;
+}
+
+// "Show my performance", "What are my weak topics?"
+inline bool isPerformanceRequest(const string& message) {
+    static const unordered_set<string> names = {
+        "performance", "progress", "score", "scores", "results", "weak", "weakest"};
+    bool saysMy = false, saysName = false;
+    for (const string& word : tokenize(message)) {
+        if (word == "my") saysMy = true;
+        if (names.count(word)) saysName = true;
+    }
+    return saysMy && saysName;
 }

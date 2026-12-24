@@ -166,17 +166,33 @@ public:
                     else subject = item.answer;
                 }
                 item.about = sentence + " " + subject;
-                if (isDefinition) definitions.push_back(item);
+                if (!subject.empty())
+                     item.topic = subject.substr(0, subject.find(". "));
+                if (isDefinition)
+                     definitions.push_back(item);
                 else if (makeKeyword(sentence, item)) keywords.push_back(item);
             }
         }
     }
 
     // No topics means a quiz on everything. May return fewer than count questions.
-    vector<Question> makeQuiz(int count = 5, const vector<string>& topics = {}) {
-        vector<Question> quiz;
-        addQuestions(quiz, definitions, topics, (size_t)count);
-        addQuestions(quiz, keywords, topics, (size_t)count);
+    // Up to 60% of the questions come from weak topics, or all of them if onlyWeak.
+    vector<Question> makeQuiz(int count = 5, const vector<string>& topics = {},
+                              const vector<string>& weak = {}, bool onlyWeak = false) {
+        vector<Question> all;
+        addQuestions(all, definitions, topics, definitions.size());
+        addQuestions(all, keywords, topics, definitions.size() + keywords.size());
+
+        size_t total = (size_t)count;
+        size_t weakLimit = onlyWeak ? total : (total * 3 + 4) / 5;
+        vector<Question> quiz, others;
+        for (const Question& q : all) {
+            bool isWeak = find(weak.begin(), weak.end(), q.topic) != weak.end();
+            if (isWeak && quiz.size() < weakLimit) quiz.push_back(q);
+            else others.push_back(q);
+        }
+        if (!onlyWeak)
+            for (size_t i = 0; i < others.size() && quiz.size() < total; i++) quiz.push_back(others[i]);
         return quiz;
     }
 };

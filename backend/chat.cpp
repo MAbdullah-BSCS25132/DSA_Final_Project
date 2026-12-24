@@ -1,11 +1,17 @@
 #include <iostream>
+#include "quiz/Performance.h"
 #include "quiz/QuizMaker.h"
 #include "quiz/QuizRequest.h"
 #include "rag/AnswerEngine.h"
 #include "storage/Storage.h"
 
-void runQuiz(QuizMaker& maker, const QuizRequest& request) {
-    vector<Question> quiz = maker.makeQuiz(request.count, request.topics);
+void runQuiz(QuizMaker& maker, Performance& performance, const QuizRequest& request) {
+    vector<string> weak = performance.weakTopics();
+    if (request.onlyWeak && weak.empty()) {
+        cout << "You have no weak topics yet. Say \"quiz me\" to practise everything.\n";
+        return;
+    }
+    vector<Question> quiz = maker.makeQuiz(request.count, request.topics, weak, request.onlyWeak);
     if (quiz.empty()) {
         cout << "Your notes do not have enough about this for a quiz.\n";
         return;
@@ -23,7 +29,10 @@ void runQuiz(QuizMaker& maker, const QuizRequest& request) {
         string reply;
         cout << "Your answer: ";
         if (!getline(cin, reply)) return;
-        if (!reply.empty() && toupper((unsigned char)reply[0]) == 'A' + q.correct) {
+        bool isCorrect = !reply.empty() && toupper((unsigned char)reply[0]) == 'A' + q.correct;
+        performance.record(q.topic, isCorrect);
+        if (!performance.save()) cout << "Could not save your result.\n";
+        if (isCorrect) {
             cout << "Correct!\n";
             score++;
         } else {
@@ -31,7 +40,8 @@ void runQuiz(QuizMaker& maker, const QuizRequest& request) {
                  << q.options[q.correct] << "\n";
         }
     }
-    cout << "\nScore: " << score << "/" << quiz.size() << "\n";
+    cout << "\nScore: " << score << "/" << quiz.size() << "\n\n";
+    performance.print();
 }
 
 int main() {
@@ -45,13 +55,16 @@ int main() {
     PythonModel model;
     AnswerEngine engine(chunks, index, model);
     QuizMaker maker(chunks);
+    Performance performance("data/performance.bin");
 
     cout << "Ask a question, or say something like: make a quiz on linked list\n";
     string message;
     while (cout << "\nYou: " && getline(cin, message) && message != "exit") {
         QuizRequest request = readQuizRequest(message);
         if (request.isQuiz) {
-            runQuiz(maker, request);
+            runQuiz(maker, performance, request);
+        } else if (isPerformanceRequest(message)) {
+            performance.print();
         } else {
             Answer answer = engine.ask(message);
             cout << "StudyRAG: " << answer.text << "\n";
