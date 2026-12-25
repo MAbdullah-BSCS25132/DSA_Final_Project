@@ -40,6 +40,7 @@ add_test(NAME tests_engine COMMAND tests_engine)
 
 add_executable(tests_platform tests/platform/test_main.cpp tests/platform/test_stack.cpp
   tests/platform/test_mock_engine.cpp tests/platform/test_sha256.cpp tests/platform/test_auth.cpp
+  tests/platform/test_config.cpp
   tests/common/test_binaryfile.cpp tests/common/test_shared_ds.cpp)
 target_include_directories(tests_platform PRIVATE tests/common)
 target_link_libraries(tests_platform PRIVATE ds platform)
