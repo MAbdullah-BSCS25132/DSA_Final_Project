@@ -5,6 +5,7 @@ void test_sha256();
 void test_auth();
 void test_config();
 void test_rooms();
+void test_docs();
 
 int main() {
     test_binaryfile();
@@ -15,6 +16,7 @@ int main() {
     test_auth();
     test_config();
     test_rooms();
+    test_docs();
     // Add more platform tests here (one test file per structure / module).
     if (g_failures == 0) std::printf("ALL TESTS PASSED\n");
     return g_failures == 0 ? 0 : 1;
