@@ -51,6 +51,7 @@ add_executable(tests_platform tests/platform/test_main.cpp
   tests/platform/test_ratelimiter.cpp
   tests/platform/test_answercache.cpp
   tests/platform/test_worker.cpp
+  tests/platform/test_json.cpp
   tests/common/test_binaryfile.cpp
   tests/common/test_shared_ds.cpp)
 
