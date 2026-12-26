@@ -1,6 +1,6 @@
 #pragma once
 #include <string>
-
+#include "core/Quiz.h"
 #include "KnowledgeEngine.h"
 #include "core/AnswerCache.h"
 #include "core/Auth.h"
@@ -15,6 +15,7 @@ struct AppContext {
     AuthService auth;
     RoomService rooms;
     DocService docs;
+    QuizStore quizzes;
     RateLimiter limiter;
     AnswerCache cache{200};
     JobWorker writer{256};
@@ -28,6 +29,7 @@ struct AppContext {
         if (!rooms.open(dataDir + "/rooms.bin", dataDir + "/members.bin")) return false;
         docs.init(engine, &rooms, &config);
         if (!docs.open(dataDir + "/docs.bin")) return false;
+        if (!quizzes.open(dataDir + "/quizzes.bin", dataDir + "/questions.bin")) return false;
         if (engine) {
             if (!engine->open(dataDir)) return false;
             engine->applyConfig(config.toEngineConfig());

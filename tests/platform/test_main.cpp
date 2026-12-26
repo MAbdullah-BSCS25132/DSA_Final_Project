@@ -11,6 +11,7 @@ void test_ratelimiter();
 void test_answercache();
 void test_worker();
 void test_json();
+void test_quiz();
 
 int main() {
     test_binaryfile();
@@ -26,6 +27,7 @@ int main() {
     test_answercache();
     test_worker();
     test_json();
+    test_quiz();
 
     if (g_failures == 0) std::printf("ALL TESTS PASSED\n");
     return g_failures == 0 ? 0 : 1;

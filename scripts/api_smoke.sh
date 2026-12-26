@@ -113,6 +113,32 @@ echo "$BODY" | grep -q "\"title\":\"avl.md\"" && { echo "FAIL  deleted document 
 call POST "/docs/undo-delete" "$T1" "{}"; expect "undo document deletion" 200
 call GET "/rooms/$RID/docs" "$T1" ""; expect "list after undo" 200
 echo "$BODY" | grep -q "\"title\":\"avl.md\"" || { echo "FAIL  restored document missing"; fails=$((fails + 1)); }
+# Ask endpoint: answer, cache hit, and rate limit
+ASK="What is an AVL tree?"
+
+call POST "/rooms/$RID/ask" "$T1" "{\"question\":\"$ASK\"}"; expect "ask question" 200
+echo "$BODY" | grep -q "Mock answer:" || { echo "FAIL  ask answer missing"; fails=$((fails + 1)); }
+echo "$BODY" | grep -q '"cached":false' || { echo "FAIL  first ask should not be cached"; fails=$((fails + 1)); }
+
+call POST "/rooms/$RID/ask" "$T1" "{\"question\":\"  what is an avl tree?  \"}"; expect "ask cache hit" 200
+echo "$BODY" | grep -q '"cached":true' || { echo "FAIL  repeated ask should be cached"; fails=$((fails + 1)); }
+
+call POST "/rooms/$RID/ask" "$T3" "{\"question\":\"$ASK\"}"; expect "outsider cannot ask" 403
+call POST "/rooms/$RID/ask" "$T1" "{\"question\":\"\"}"; expect "empty ask rejected" 400
+
+# Quiz creation and submission
+call POST "/rooms/$RID/quiz" "$T1" "{\"count\":3}"; expect "create quiz" 201
+QID=$(field quizId)
+
+echo "$BODY" | grep -q '"questions":\[' || { echo "FAIL  quiz questions missing"; fails=$((fails + 1)); }
+echo "$BODY" | grep -q '"correct"' && { echo "FAIL  quiz exposed correct answers"; fails=$((fails + 1)); }
+
+call POST "/quiz/$QID/submit" "$T1" '{"answers":[0,0,0]}'; expect "submit quiz" 200
+echo "$BODY" | grep -q '"score":3' || { echo "FAIL  quiz score should be 3"; fails=$((fails + 1)); }
+echo "$BODY" | grep -q '"total":3' || { echo "FAIL  quiz total should be 3"; fails=$((fails + 1)); }
+
+call POST "/quiz/$QID/submit" "$T1" '{"answers":[0,0,0]}'; expect "reject duplicate quiz submission" 409
+call POST "/quiz/$QID/submit" "$T2" '{"answers":[0,0,0]}'; expect "reject quiz submission by another user" 403
 
 # Logout and CORS
 call POST /auth/logout "$T2" "{}"; expect "logout" 200

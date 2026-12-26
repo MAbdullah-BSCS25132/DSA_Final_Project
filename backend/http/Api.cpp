@@ -1,10 +1,11 @@
 
 #include "http/Api.h"
-
+#include <cstring>
 #include <ctime>
 #include <exception>
 #include <functional>
 #include <future>
+#include <map>
 #include <memory>
 #include <string>
 
@@ -28,6 +29,11 @@ void sendError(httplib::Response& res, int status, const std::string& code, cons
 void sendBusy(httplib::Response& res) {
     res.set_header("Retry-After", "1");
     sendError(res, 503, "busy", "server is busy, retry in a moment");
+}
+
+void sendRateLimited(httplib::Response& res, int64_t retryAfter) {
+    res.set_header("Retry-After", std::to_string(retryAfter));
+    sendError(res, 429, "rate_limited", "question limit reached");
 }
 
 bool parseBody(const httplib::Request& req, httplib::Response& res, Json& body) {
@@ -70,25 +76,41 @@ bool parseId(const std::string& s, uint32_t& id) {
 }
 
 template <class R>
-bool onWriter(AppContext& app, std::function<R()> f, R& out) {
+bool onWorker(JobWorker& w, std::function<R()> f, R& out) {
     auto p = std::make_shared<std::promise<R>>();
     std::future<R> fut = p->get_future();
-    bool queued = app.writer.submit([p, f]() {
+
+    bool queued = w.submit([p, f]() {
         try {
             p->set_value(f());
         } catch (...) {
             p->set_exception(std::current_exception());
         }
     });
+
     if (!queued) return false;
     out = fut.get();
     return true;
+}
+
+template <class R>
+bool onWriter(AppContext& app, std::function<R()> f, R& out) {
+    return onWorker<R>(app.writer, f, out);
 }
 
 struct SignupResult { AuthStatus status; uint32_t userId; };
 struct CreateRoomResult { RoomStatus status; uint32_t roomId; std::string code; };
 struct StatusResult { RoomStatus status; };
 struct DocResult { DocStatus status; DocInfo info; };
+struct QuizCreateResult {
+    QuizStatus status;
+    uint32_t quizId;
+};
+
+struct SubmitResult {
+    QuizStatus status;
+    QuizGrade grade;
+};
 
 Json roomJson(const RoomInfo& r, bool isMember) {
     Json j = Json::object();
@@ -130,6 +152,116 @@ void sendDocError(httplib::Response& res, DocStatus st) {
         case DocStatus::NOTHING_TO_UNDO: sendError(res, 404, "nothing_to_undo", "no deleted document to restore"); break;
         default: sendError(res, 500, "io_error", "could not save the change"); break;
     }
+}
+
+std::string fixedString(const char* s, size_t n) {
+    return std::string(s, strnlen(s, n));
+}
+
+Json sourceJson(AppContext& app, const Source& s) {
+    DocInfo d;
+    std::string title;
+    if (app.docs.getDoc(s.docId, d)) title = d.title;
+
+    Json j = Json::object();
+    j.set("docId", s.docId).set("chunkId", s.chunkId)
+     .set("topicId", s.topicId).set("topicPath", s.topicPath)
+     .set("title", title).set("snippet", s.snippet)
+     .set("score", s.score);
+    return j;
+}
+
+Json answerJson(AppContext& app, const Answer& answer) {
+    Json sources = Json::array();
+
+    for (size_t i = 0; i < answer.sources.size(); ++i) {
+        sources.push(sourceJson(app, answer.sources[i]));
+    }
+
+    Json j = Json::object();
+    j.set("answer", answer.text)
+     .set("usedModel", answer.usedModel)
+     .set("sources", sources);
+
+    return j;
+}
+
+Json questionJson(const Question& q) {
+    Json options = Json::array();
+
+    for (int i = 0; i < 4; ++i) {
+        options.push(fixedString(q.options[i], sizeof q.options[i]));
+    }
+
+    Json j = Json::object();
+    j.set("chunkId", q.chunkId)
+     .set("topicId", q.topicId)
+     .set("stem", fixedString(q.stem, sizeof q.stem))
+     .set("options", options);
+
+    return j;
+}
+
+Json limitJson(AppContext& app, uint32_t userId, int64_t now) {
+    int total = static_cast<int>(app.config.getInt("ask_limit_x", 20));
+    int windowMin = static_cast<int>(app.config.getInt("ask_window_y_min", 60));
+    int64_t windowSec = static_cast<int64_t>(windowMin) * 60;
+
+    int left = app.limiter.remaining(userId, now, total, windowSec);
+    int64_t resetsIn = app.limiter.retryAfter(userId, now, windowSec);
+
+    Json j = Json::object();
+    j.set("total", total)
+     .set("left", left)
+     .set("resetsIn", resetsIn);
+
+    return j;
+}
+
+void sendQuizError(httplib::Response& res, QuizStatus st) {
+    switch (st) {
+        case QuizStatus::NOT_FOUND:
+            sendError(res, 404, "not_found", "quiz not found");
+            break;
+        case QuizStatus::NOT_OWNER:
+            sendError(res, 403, "not_owner", "this quiz belongs to another user");
+            break;
+        case QuizStatus::ALREADY_SUBMITTED:
+            sendError(res, 409, "already_submitted", "quiz was already submitted");
+            break;
+        case QuizStatus::BAD_INPUT:
+            sendError(res, 400, "bad_input", "quiz input is invalid");
+            break;
+        case QuizStatus::BAD_ANSWERS:
+            sendError(res, 400, "bad_answers", "answers are invalid");
+            break;
+        default:
+            sendError(res, 500, "io_error", "could not save quiz");
+            break;
+    }
+}
+
+bool requireRoomMember(
+    AppContext& app,
+    const httplib::Request& req,
+    httplib::Response& res,
+    uint32_t userId,
+    uint32_t& roomId
+) {
+    RoomInfo room;
+
+    if (!parseId(req.matches[1], roomId) ||
+        !app.rooms.getRoom(roomId, room)) {
+        sendError(res, 404, "not_found", "no such room");
+        return false;
+    }
+
+    if (!app.rooms.isMember(roomId, userId)) {
+        sendError(res, 403, "not_member", "join the room first");
+        return false;
+    }
+
+    return true;
 }
 
 bool requireEngine(AppContext& app, httplib::Response& res) {
@@ -389,5 +521,291 @@ void registerRoutes(httplib::Server& svr, AppContext& app) {
         Json j = Json::object();
         j.set("related", arr);
         sendJson(res, 200, j);
+    });
+       // Ask a question in a room.
+    svr.Post(R"(/rooms/(\d+)/ask)", [&app](const httplib::Request& req, httplib::Response& res) {
+       uint32_t userId = 0;
+       if (!requireAuth(app, req, res, userId)) return;
+       if (!requireEngine(app, res)) return;
+
+       uint32_t roomId = 0;
+       if (!requireRoomMember(app, req, res, userId, roomId)) return;
+
+       if (app.config.getInt("read_only_lock") != 0)
+           return sendError(res, 423, "read_only", "ask is temporarily locked");
+
+       Json body;
+       if (!parseBody(req, res, body)) return;
+
+       std::string question = body.getString("question");
+       std::string normalized = AnswerCache::normalize(question);
+
+       if (normalized.empty() || normalized.size() > 1000)
+           return sendError(res, 400, "bad_input", "question must contain 1-1000 characters");
+
+       Answer answer{};
+
+       // Cache hits do not consume the rate limit.
+       if (app.cache.get(roomId, question, answer)) {
+           Json j = answerJson(app, answer);
+           j.set("cached", true)
+            .set("limit", limitJson(app, userId, nowSec()));
+           return sendJson(res, 200, j);
+       }
+
+       int total = static_cast<int>(app.config.getInt("ask_limit_x", 20));
+       int windowMin = static_cast<int>(app.config.getInt("ask_window_y_min", 60));
+       int64_t now = nowSec();
+       int64_t windowSec = static_cast<int64_t>(windowMin) * 60;
+
+       if (!app.limiter.tryConsume(userId, now, total, windowSec)) {
+           return sendRateLimited(
+               res, app.limiter.retryAfter(userId, now, windowSec));
+       }
+
+       bool queued = false;
+
+       try {
+           queued = onWorker<Answer>(
+               app.modelWorker,
+               [&app, roomId, question]() {
+                   Answer result = app.engine->ask(roomId, question);
+                   app.cache.put(roomId, question, result);
+                   return result;
+               },
+               answer
+           );
+       } catch (...) {
+           app.limiter.refund(userId);
+           return sendError(res, 502, "model_error", "could not generate an answer");
+       }
+
+       if (!queued) {
+           app.limiter.refund(userId);
+           return sendBusy(res);
+       }
+
+       Json j = answerJson(app, answer);
+       j.set("cached", false)
+        .set("limit", limitJson(app, userId, nowSec()));
+
+       sendJson(res, 200, j);
+   });
+       // Generate a quiz for a room.
+    svr.Post(R"(/rooms/(\d+)/quiz)", [&app](const httplib::Request& req, httplib::Response& res) {
+        uint32_t userId = 0;
+        if (!requireAuth(app, req, res, userId)) return;
+        if (!requireEngine(app, res)) return;
+
+        uint32_t roomId = 0;
+        if (!requireRoomMember(app, req, res, userId, roomId)) return;
+
+        if (app.config.getInt("read_only_lock") != 0)
+            return sendError(res, 423, "read_only", "quiz generation is temporarily locked");
+
+        int count = static_cast<int>(app.config.getInt("quiz_size", 5));
+
+        if (!req.body.empty()) {
+            Json body;
+            if (!parseBody(req, res, body)) return;
+
+            const Json* countValue = body.find("count");
+
+            if (countValue) {
+                if (!countValue->isNumber())
+                    return sendError(res, 400, "bad_input", "count must be a number");
+
+                double n = countValue->asNumber();
+
+                if (n < 1 || n > 20 || n != static_cast<int>(n))
+                    return sendError(res, 400, "bad_input", "count must be an integer from 1 to 20");
+
+                count = static_cast<int>(n);
+            }
+        }
+
+        Vec<uint32_t> topicIds =
+            app.engine->pickQuizTopics(userId, roomId, (count + 1) / 2);
+
+        Vec<Question> questions;
+        bool queued = false;
+
+        try {
+            queued = onWorker<Vec<Question>>(
+                app.modelWorker,
+                [&app, roomId, topicIds, count]() {
+                    return app.engine->buildQuiz(roomId, topicIds, count);
+                },
+                questions
+            );
+        } catch (...) {
+            return sendError(res, 502, "model_error", "could not generate quiz");
+        }
+
+        if (!queued) return sendBusy(res);
+
+        if (questions.size() == 0)
+            return sendError(res, 409, "no_material", "no quiz material is available");
+
+        QuizCreateResult result{};
+
+        try {
+            queued = onWriter<QuizCreateResult>(
+                app,
+                [&app, userId, roomId, questions]() {
+                    QuizCreateResult r{};
+                    r.status = app.quizzes.create(
+                        userId, roomId, questions, nowSec(), r.quizId
+                    );
+                    return r;
+                },
+                result
+            );
+        } catch (...) {
+            return sendError(res, 500, "io_error", "could not save quiz");
+        }
+
+        if (!queued) return sendBusy(res);
+
+        if (result.status != QuizStatus::OK)
+            return sendQuizError(res, result.status);
+
+        Json items = Json::array();
+
+        for (size_t i = 0; i < questions.size(); ++i)
+            items.push(questionJson(questions[i]));
+
+        Json response = Json::object();
+        response.set("quizId", result.quizId)
+                .set("questions", items);
+
+        sendJson(res, 201, response);
+    });
+        // Submit a quiz and return its graded results.
+    svr.Post(R"(/quiz/(\d+)/submit)", [&app](const httplib::Request& req, httplib::Response& res) {
+        uint32_t userId = 0;
+        if (!requireAuth(app, req, res, userId)) return;
+        if (!requireEngine(app, res)) return;
+
+        uint32_t quizId = 0;
+        if (!parseId(req.matches[1], quizId))
+            return sendError(res, 404, "not_found", "quiz not found");
+
+        Json body;
+        if (!parseBody(req, res, body)) return;
+
+        const Json* answers = body.find("answers");
+
+        if (!answers || !answers->isArray())
+            return sendError(res, 400, "bad_answers", "answers must be an array");
+
+        Vec<uint8_t> chosen;
+
+        for (size_t i = 0; i < answers->size(); ++i) {
+            const Json& value = answers->at(i);
+
+            if (value.isNull()) {
+                chosen.push_back(kUnanswered);
+                continue;
+            }
+
+            if (!value.isNumber())
+                return sendError(res, 400, "bad_answers", "each answer must be null or an integer from 0 to 3");
+
+            double n = value.asNumber();
+
+            if (n != static_cast<int>(n) || n < 0 || n > 3)
+                return sendError(res, 400, "bad_answers", "each answer must be null or an integer from 0 to 3");
+
+            chosen.push_back(static_cast<uint8_t>(n));
+        }
+
+        SubmitResult result{};
+
+        bool queued = false;
+
+        try {
+            queued = onWriter<SubmitResult>(
+                app,
+                [&app, quizId, userId, chosen]() {
+                    SubmitResult r{};
+                    r.status = app.quizzes.submit(
+                        quizId, userId, chosen, r.grade
+                    );
+
+                    if (r.status == QuizStatus::OK) {
+                        Vec<AnswerResult> recorded;
+
+                        for (size_t i = 0; i < r.grade.questions.size(); ++i) {
+                            AnswerResult item{};
+                            item.topicId = r.grade.questions[i].topicId;
+                            item.correct =
+                                r.grade.questions[i].chosen ==
+                                r.grade.questions[i].correct;
+                            recorded.push_back(item);
+                        }
+
+                        app.engine->recordResults(
+                            userId,
+                            r.grade.info.roomId,
+                            recorded,
+                            nowSec()
+                        );
+                    }
+
+                    return r;
+                },
+                result
+            );
+        } catch (...) {
+            return sendError(res, 500, "io_error", "could not submit quiz");
+        }
+
+        if (!queued) return sendBusy(res);
+
+        if (result.status != QuizStatus::OK)
+            return sendQuizError(res, result.status);
+
+        Vec<TopicInfo> topics =
+            app.engine->topics(result.grade.info.roomId);
+
+        Json items = Json::array();
+
+        for (size_t i = 0; i < result.grade.questions.size(); ++i) {
+            const QuestionRecord& q = result.grade.questions[i];
+
+            std::string topicPath;
+
+            for (size_t k = 0; k < topics.size(); ++k) {
+                if (topics[k].topicId == q.topicId) {
+                    topicPath = topics[k].path;
+                    break;
+                }
+            }
+
+            Json item = Json::object();
+
+            item.set("index", static_cast<int>(i))
+                .set("correct", q.chosen == q.correct)
+                .set("chosen", q.chosen == kUnanswered
+                    ? Json()
+                    : Json(static_cast<int>(q.chosen)))
+                .set("correctOption", static_cast<int>(q.correct))
+                .set("stem", fixedString(q.stem, sizeof q.stem))
+                .set("topicId", q.topicId)
+                .set("topicPath", topicPath)
+                .set("chunkId", q.chunkId);
+
+            items.push(item);
+        }
+
+        Json response = Json::object();
+
+        response.set("quizId", result.grade.info.quizId)
+                .set("score", result.grade.info.score)
+                .set("total", result.grade.info.count)
+                .set("results", items);
+
+        sendJson(res, 200, response);
     });
 }
