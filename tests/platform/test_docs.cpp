@@ -117,6 +117,11 @@ void test_docs() {
     Vec<DocInfo> bySize = docs.list(room, DocSort::SIZE);
     CHECK(bySize[0].title == "alpha.txt" && bySize[1].title == "avl.md" && bySize[2].title == "zeta.md");
     CHECK(docs.list(room + 1, DocSort::NAME).size() == 0);
+    CHECK(docs.findByChunk(0, d) && d.title == "avl.md");
+    CHECK(docs.findByChunk(2, d) && d.title == "avl.md");
+    CHECK(docs.findByChunk(3, d) && d.title == "alpha.txt");
+    CHECK(docs.findByChunk(4, d) && d.title == "zeta.md");
+    CHECK(!docs.findByChunk(5, d));
 
     CHECK(docs.remove(1, 2, false, 400) == DocStatus::NOT_ALLOWED);
     CHECK(docs.remove(99, 2, false, 400) == DocStatus::NOT_FOUND);
@@ -127,6 +132,7 @@ void test_docs() {
     CHECK(docs.remove(3, 1, false, 401) == DocStatus::OK);
     CHECK(!eng.active[3]);
     CHECK(!docs.getDoc(2, d));
+    CHECK(!docs.findByChunk(3, d));
 
     CHECK(docs.undoDelete(2, d) == DocStatus::OK);
     CHECK(d.title == "zeta.md" && eng.active[3]);

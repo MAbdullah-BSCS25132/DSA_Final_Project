@@ -158,6 +158,18 @@ public:
         return true;
     }
 
+    bool findByChunk(uint32_t chunkId, DocInfo& out) {
+       std::lock_guard<std::mutex> g(m_);
+       for (size_t i = 0; i < docs_.size(); ++i) {
+           const DocRecord& r = docs_[i];
+           if (r.deletedAt == 0 && chunkId >= r.firstChunk && chunkId - r.firstChunk < r.chunkCount) {
+               out = toInfo(r);
+               return true;
+           }
+       }
+       return false;
+    }   
+
     Vec<DocInfo> list(uint32_t roomId, DocSort sort) {
         Vec<DocInfo> out;
         {
