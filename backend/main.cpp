@@ -20,7 +20,7 @@ int main(int argc, char** argv) {
     int port = argc > 2 ? std::atoi(argv[2]) : 8080;
     std::filesystem::create_directories(dataDir);
 
-    std::unique_ptr<IKnowledgeEngine> engine(makeMockEngine());
+    std::unique_ptr<IKnowledgeEngine> engine(makeEngine());
     AppContext app;
     if (!app.open(dataDir, engine.get())) {
         std::fprintf(stderr, "cannot open data files in %s\n", dataDir.c_str());
