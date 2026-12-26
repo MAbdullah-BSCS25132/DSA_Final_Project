@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
+
 BASE="${BASE:-http://127.0.0.1:8080}"
 fails=0
 BODY=""
+STATUS=""
 
 call() {
     local method="$1" path="$2" token="$3" data="$4"
@@ -27,26 +29,35 @@ field() {
 
 U1="smoke$RANDOM"
 U2="smoke$RANDOM"
+U3="smoke$RANDOM"
 
+# Authentication
 call POST /auth/signup "" "{\"username\":\"$U1\",\"password\":\"secret123\"}"; expect "signup" 201
 call POST /auth/signup "" "{\"username\":\"$U1\",\"password\":\"secret123\"}"; expect "signup duplicate" 409
 call POST /auth/signup "" "{\"username\":\"ab\",\"password\":\"x\"}"; expect "signup bad input" 400
 call POST /auth/signup "" "not json"; expect "signup bad json" 400
 call POST /auth/signup "" "{\"username\":\"$U2\",\"password\":\"secret123\"}"; expect "signup second user" 201
+call POST /auth/signup "" "{\"username\":\"$U3\",\"password\":\"secret123\"}"; expect "signup outsider" 201
 
 call POST /auth/login "" "{\"username\":\"$U1\",\"password\":\"wrongpass\"}"; expect "login wrong password" 401
 call POST /auth/login "" "{\"username\":\"$U1\",\"password\":\"secret123\"}"; expect "login" 200
 T1=$(field token)
+
 call POST /auth/login "" "{\"username\":\"$U2\",\"password\":\"secret123\"}"; expect "login second user" 200
 T2=$(field token)
+
+call POST /auth/login "" "{\"username\":\"$U3\",\"password\":\"secret123\"}"; expect "login outsider" 200
+T3=$(field token)
 
 call GET /rooms "" ""; expect "rooms without token" 401
 call GET /rooms "badtoken" ""; expect "rooms with bad token" 401
 
+# Rooms
 ROOM="Smoke Room $RANDOM"
 call POST /rooms "$T1" "{\"name\":\"$ROOM\"}"; expect "create room" 201
 RID=$(field roomId)
 CODE=$(field joinCode)
+
 call POST /rooms "$T1" "{\"name\":\"$ROOM\"}"; expect "create room duplicate" 409
 call POST /rooms "$T1" "{\"name\":\"x\"}"; expect "create room bad name" 400
 
@@ -61,10 +72,63 @@ call POST "/rooms/99999/join" "$T2" "{\"code\":\"$CODE\"}"; expect "join missing
 call GET /rooms "$T2" ""; expect "browse as member" 200
 echo "$BODY" | grep -q "\"memberCount\":2" || { echo "FAIL  expected memberCount 2"; fails=$((fails + 1)); }
 
+# Document listing and permissions
+call GET "/rooms/$RID/docs" "$T1" ""; expect "list empty documents" 200
+call GET "/rooms/$RID/docs" "$T3" ""; expect "outsider cannot list documents" 403
+
+# Upload documents
+TEXT1="AVL trees maintain balanced search paths. Rotations restore balance after insertion and deletion. This document explains AVL tree operations and balancing."
+call POST "/rooms/$RID/docs" "$T1" "{\"title\":\"avl.md\",\"text\":\"$TEXT1\"}"; expect "upload first document" 201
+D1=$(field docId)
+C1=$(field firstChunk)
+
+TEXT2="Binary search trees store values in sorted order. Searching follows left and right child links. This document explains binary search tree traversal."
+call POST "/rooms/$RID/docs" "$T2" "{\"title\":\"trees.txt\",\"text\":\"$TEXT2\"}"; expect "member uploads document" 201
+D2=$(field docId)
+
+call GET "/rooms/$RID/docs" "$T1" ""; expect "list documents" 200
+echo "$BODY" | grep -q "\"title\":\"avl.md\"" || { echo "FAIL  first document missing"; fails=$((fails + 1)); }
+echo "$BODY" | grep -q "\"title\":\"trees.txt\"" || { echo "FAIL  second document missing"; fails=$((fails + 1)); }
+
+call GET "/rooms/$RID/docs?sort=date" "$T1" ""; expect "sort documents by date" 200
+call GET "/rooms/$RID/docs?sort=size" "$T1" ""; expect "sort documents by size" 200
+call GET "/rooms/$RID/docs?sort=invalid" "$T1" ""; expect "invalid document sort" 400
+
+# Chunk endpoints
+call GET "/docs/$D1/chunks/0" "$T1" ""; expect "read first document chunk" 200
+call GET "/docs/$D1/chunks/999" "$T1" ""; expect "read missing chunk" 404
+
+call GET "/chunks/$C1/related?max=3" "$T1" ""; expect "related chunks" 200
+call GET "/chunks/$C1/related?max=11" "$T1" ""; expect "related invalid max" 400
+
+# Document permission checks
+call DELETE "/docs/$D1" "$T2" ""; expect "member cannot delete another user's document" 403
+call GET "/docs/$D1/chunks/0" "$T3" ""; expect "outsider cannot read document chunk" 403
+
+# Delete and undo
+call DELETE "/docs/$D1" "$T1" ""; expect "delete document" 200
+call GET "/rooms/$RID/docs" "$T1" ""; expect "list after delete" 200
+echo "$BODY" | grep -q "\"title\":\"avl.md\"" && { echo "FAIL  deleted document still listed"; fails=$((fails + 1)); }
+
+call POST "/docs/undo-delete" "$T1" "{}"; expect "undo document deletion" 200
+call GET "/rooms/$RID/docs" "$T1" ""; expect "list after undo" 200
+echo "$BODY" | grep -q "\"title\":\"avl.md\"" || { echo "FAIL  restored document missing"; fails=$((fails + 1)); }
+
+# Logout and CORS
 call POST /auth/logout "$T2" "{}"; expect "logout" 200
 call GET /rooms "$T2" ""; expect "token dead after logout" 401
 
-curl -s -o /dev/null -D /tmp/smoke_headers -X OPTIONS "$BASE/rooms" -H "Origin: http://example.com" -H "Access-Control-Request-Method: GET"
-grep -qi "access-control-allow-origin" /tmp/smoke_headers && echo "ok    CORS preflight" || { echo "FAIL  CORS headers missing"; fails=$((fails + 1)); }
+curl -s -o /dev/null -D /tmp/smoke_headers -X OPTIONS "$BASE/rooms" \
+    -H "Origin: http://example.com" \
+    -H "Access-Control-Request-Method: GET"
 
-if [ "$fails" -eq 0 ]; then echo "ALL SMOKE CHECKS PASSED"; else echo "$fails CHECK(S) FAILED"; exit 1; fi
+grep -qi "access-control-allow-origin" /tmp/smoke_headers \
+    && echo "ok    CORS preflight" \
+    || { echo "FAIL  CORS headers missing"; fails=$((fails + 1)); }
+
+if [ "$fails" -eq 0 ]; then
+    echo "ALL SMOKE CHECKS PASSED"
+else
+    echo "$fails CHECK(S) FAILED"
+    exit 1
+fi
