@@ -1,3 +1,4 @@
+
 #include "http/Api.h"
 
 #include <ctime>
@@ -53,15 +54,19 @@ bool requireAuth(AppContext& app, const httplib::Request& req, httplib::Response
     return true;
 }
 
-bool parseId(const std::string& s, uint32_t& id) {
+bool parseNumber(const std::string& s, uint32_t& out) {
     if (s.empty() || s.size() > 9) return false;
     uint32_t v = 0;
     for (char c : s) {
         if (c < '0' || c > '9') return false;
         v = v * 10 + static_cast<uint32_t>(c - '0');
     }
-    id = v;
-    return v != 0;
+    out = v;
+    return true;
+}
+
+bool parseId(const std::string& s, uint32_t& id) {
+    return parseNumber(s, id) && id != 0;
 }
 
 template <class R>
@@ -83,6 +88,7 @@ bool onWriter(AppContext& app, std::function<R()> f, R& out) {
 struct SignupResult { AuthStatus status; uint32_t userId; };
 struct CreateRoomResult { RoomStatus status; uint32_t roomId; std::string code; };
 struct StatusResult { RoomStatus status; };
+struct DocResult { DocStatus status; DocInfo info; };
 
 Json roomJson(const RoomInfo& r, bool isMember) {
     Json j = Json::object();
@@ -90,6 +96,46 @@ Json roomJson(const RoomInfo& r, bool isMember) {
      .set("createdAt", r.createdAt).set("locked", r.locked)
      .set("memberCount", r.memberCount).set("member", isMember);
     return j;
+}
+
+bool isAdminUser(AppContext& app, uint32_t userId) {
+    std::string name;
+    uint8_t role = 0;
+    return app.auth.getUser(userId, name, role) && role == 1;
+}
+
+Json docJson(AppContext& app, const DocInfo& d) {
+    std::string owner;
+    uint8_t role = 0;
+    app.auth.getUser(d.ownerId, owner, role);
+    Json j = Json::object();
+    j.set("docId", d.docId).set("title", d.title).set("ownerId", d.ownerId).set("owner", owner)
+     .set("uploadedAt", d.uploadedAt).set("sizeBytes", d.sizeBytes).set("chunkCount", d.chunkCount);
+    return j;
+}
+
+void sendDocError(httplib::Response& res, DocStatus st) {
+    switch (st) {
+        case DocStatus::NO_ROOM:
+        case DocStatus::NOT_FOUND: sendError(res, 404, "not_found", "no such room or document"); break;
+        case DocStatus::NOT_MEMBER: sendError(res, 403, "not_member", "join the room first"); break;
+        case DocStatus::NOT_ALLOWED: sendError(res, 403, "not_allowed", "you cannot change this document"); break;
+        case DocStatus::LOCKED: sendError(res, 423, "locked", "uploads are locked right now"); break;
+        case DocStatus::BAD_TITLE: sendError(res, 400, "bad_title", "title: 1-63 characters, no slashes"); break;
+        case DocStatus::BAD_TYPE: sendError(res, 415, "bad_type", "only .txt and .md files are accepted"); break;
+        case DocStatus::TOO_BIG: sendError(res, 413, "too_big", "the file is larger than the upload limit"); break;
+        case DocStatus::DUPLICATE: sendError(res, 409, "duplicate", "this material was already uploaded"); break;
+        case DocStatus::EMPTY: sendError(res, 400, "empty", "the file has no text"); break;
+        case DocStatus::NOT_TEXT: sendError(res, 415, "not_text", "the file is not plain text"); break;
+        case DocStatus::NOTHING_TO_UNDO: sendError(res, 404, "nothing_to_undo", "no deleted document to restore"); break;
+        default: sendError(res, 500, "io_error", "could not save the change"); break;
+    }
+}
+
+bool requireEngine(AppContext& app, httplib::Response& res) {
+    if (app.engine) return true;
+    sendError(res, 503, "no_engine", "the knowledge engine is not running");
+    return false;
 }
 
 }  // namespace
@@ -211,5 +257,137 @@ void registerRoutes(httplib::Server& svr, AppContext& app) {
         if (r.status == RoomStatus::BAD_CODE) return sendError(res, 403, "bad_code", "wrong join code");
         if (r.status == RoomStatus::ALREADY_MEMBER) return sendError(res, 409, "already_member", "you are already in this room");
         sendError(res, 500, "io_error", "could not save membership");
+    });
+
+    // List documents in a room.
+    svr.Get(R"(/rooms/(\d+)/docs)", [&app](const httplib::Request& req, httplib::Response& res) {
+        uint32_t userId = 0;
+        if (!requireAuth(app, req, res, userId)) return;
+        uint32_t roomId = 0;
+        RoomInfo room;
+        if (!parseId(req.matches[1], roomId) || !app.rooms.getRoom(roomId, room))
+            return sendError(res, 404, "not_found", "no such room");
+        if (!app.rooms.isMember(roomId, userId)) return sendDocError(res, DocStatus::NOT_MEMBER);
+        std::string sort = req.get_param_value("sort");
+        DocSort order = DocSort::NAME;
+        if (sort == "date") order = DocSort::DATE;
+        else if (sort == "size") order = DocSort::SIZE;
+        else if (!sort.empty() && sort != "name")
+            return sendError(res, 400, "bad_sort", "sort must be name, date or size");
+        Vec<DocInfo> docs = app.docs.list(roomId, order);
+        Json arr = Json::array();
+        for (size_t i = 0; i < docs.size(); ++i) arr.push(docJson(app, docs[i]));
+        Json j = Json::object();
+        j.set("docs", arr);
+        sendJson(res, 200, j);
+    });
+
+    // Upload a document to a room.
+    svr.Post(R"(/rooms/(\d+)/docs)", [&app](const httplib::Request& req, httplib::Response& res) {
+        uint32_t userId = 0;
+        if (!requireAuth(app, req, res, userId)) return;
+        uint32_t roomId = 0;
+        if (!parseId(req.matches[1], roomId)) return sendError(res, 404, "not_found", "no such room");
+        Json body;
+        if (!parseBody(req, res, body)) return;
+        std::string title = body.getString("title");
+        std::string text = body.getString("text");
+        DocResult r{};
+        bool queued = onWriter<DocResult>(app, [&app, roomId, userId, title, text]() {
+            DocResult x{};
+            x.status = app.docs.upload(roomId, userId, title, text, nowSec(), x.info);
+            if (x.status == DocStatus::OK) app.cache.clearRoom(roomId);
+            return x;
+        }, r);
+        if (!queued) return sendBusy(res);
+        if (r.status != DocStatus::OK) return sendDocError(res, r.status);
+        Json j = docJson(app, r.info);
+        j.set("firstChunk", r.info.firstChunk);
+        sendJson(res, 201, j);
+    });
+
+    // Delete a document.
+    svr.Delete(R"(/docs/(\d+))", [&app](const httplib::Request& req, httplib::Response& res) {
+        uint32_t userId = 0;
+        if (!requireAuth(app, req, res, userId)) return;
+        uint32_t docId = 0;
+        DocInfo before;
+        if (!parseId(req.matches[1], docId) || !app.docs.getDoc(docId, before))
+            return sendError(res, 404, "not_found", "no such document");
+        bool admin = isAdminUser(app, userId);
+        DocResult r{};
+        bool queued = onWriter<DocResult>(app, [&app, docId, userId, admin, before]() {
+            DocResult x{};
+            x.status = app.docs.remove(docId, userId, admin, nowSec());
+            if (x.status == DocStatus::OK) app.cache.clearRoom(before.roomId);
+            return x;
+        }, r);
+        if (!queued) return sendBusy(res);
+        if (r.status != DocStatus::OK) return sendDocError(res, r.status);
+        Json j = Json::object();
+        j.set("ok", true).set("docId", docId);
+        sendJson(res, 200, j);
+    });
+
+    // Restore the most recently deleted document.
+    svr.Post("/docs/undo-delete", [&app](const httplib::Request& req, httplib::Response& res) {
+        uint32_t userId = 0;
+        if (!requireAuth(app, req, res, userId)) return;
+        DocResult r{};
+        bool queued = onWriter<DocResult>(app, [&app, userId]() {
+            DocResult x{};
+            x.status = app.docs.undoDelete(userId, x.info);
+            if (x.status == DocStatus::OK) app.cache.clearRoom(x.info.roomId);
+            return x;
+        }, r);
+        if (!queued) return sendBusy(res);
+        if (r.status != DocStatus::OK) return sendDocError(res, r.status);
+        Json j = docJson(app, r.info);
+        j.set("roomId", r.info.roomId);
+        sendJson(res, 200, j);
+    });
+
+    // Read a document chunk.
+    svr.Get(R"(/docs/(\d+)/chunks/(\d+))", [&app](const httplib::Request& req, httplib::Response& res) {
+        uint32_t userId = 0;
+        if (!requireAuth(app, req, res, userId)) return;
+        if (!requireEngine(app, res)) return;
+        uint32_t docId = 0, n = 0;
+        DocInfo d;
+        if (!parseId(req.matches[1], docId) || !parseNumber(req.matches[2], n) || !app.docs.getDoc(docId, d))
+            return sendError(res, 404, "not_found", "no such document or chunk");
+        if (!app.rooms.isMember(d.roomId, userId)) return sendDocError(res, DocStatus::NOT_MEMBER);
+        if (n >= d.chunkCount) return sendError(res, 404, "not_found", "no such document or chunk");
+        Json j = Json::object();
+        j.set("docId", docId).set("n", n).set("chunkId", d.firstChunk + n)
+         .set("text", app.engine->chunkText(d.firstChunk + n));
+        sendJson(res, 200, j);
+    });
+
+    // Find related chunks.
+    svr.Get(R"(/chunks/(\d+)/related)", [&app](const httplib::Request& req, httplib::Response& res) {
+        uint32_t userId = 0;
+        if (!requireAuth(app, req, res, userId)) return;
+        if (!requireEngine(app, res)) return;
+        uint32_t chunkId = 0;
+        DocInfo d;
+        if (!parseNumber(req.matches[1], chunkId) || !app.docs.findByChunk(chunkId, d))
+            return sendError(res, 404, "not_found", "no such chunk");
+        if (!app.rooms.isMember(d.roomId, userId)) return sendDocError(res, DocStatus::NOT_MEMBER);
+        uint32_t maxN = 5;
+        std::string m = req.get_param_value("max");
+        if (!m.empty() && (!parseId(m, maxN) || maxN > 10))
+            return sendError(res, 400, "bad_max", "max must be between 1 and 10");
+        Vec<Source> rel = app.engine->related(chunkId, static_cast<int>(maxN));
+        Json arr = Json::array();
+        for (size_t i = 0; i < rel.size(); ++i) {
+            Json s = Json::object();
+            s.set("docId", rel[i].docId).set("chunkId", rel[i].chunkId).set("topicId", rel[i].topicId)
+             .set("topicPath", rel[i].topicPath).set("snippet", rel[i].snippet).set("score", rel[i].score);
+            arr.push(s);
+        }
+        Json j = Json::object();
+        j.set("related", arr);
+        sendJson(res, 200, j);
     });
 }
