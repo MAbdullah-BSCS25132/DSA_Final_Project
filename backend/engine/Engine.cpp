@@ -60,10 +60,10 @@ struct Room {
     }
 };
 
-template <class T> void writeValue(ofstream& out, const T& value) {
+template <class T> void writeValue(ostream& out, const T& value) {
     out.write((const char*)&value, sizeof(value));
 }
-template <class T> bool readValue(ifstream& in, T& value) {
+template <class T> bool readValue(istream& in, T& value) {
     return (bool)in.read((char*)&value, sizeof(value));
 }
 
@@ -97,19 +97,21 @@ class Engine : public IKnowledgeEngine {
         if (out.fail() || rename(temp.c_str(), path.c_str()) != 0)
             cerr << "Could not save " << path << "\n";
     }
-
+    // Notes are compressed: "HUF1", then the Huffman data.
     void saveDocs() {
+        ostringstream plain;
+        writeValue(plain, (uint32_t)docs.size());
+        for (const Document& d : docs) {
+            writeValue(plain, d.docId);
+            writeValue(plain, d.roomId);
+            writeValue(plain, (uint8_t)d.active);
+            writeString(plain, d.title);
+            writeValue(plain, d.chunkCount);
+            for (uint32_t i = 0; i < d.chunkCount; i++)
+                writeString(plain, chunks[d.firstChunk + i].text);
+        }
         saveFile("engine_docs.bin", [&](ofstream& out) {
-            writeValue(out, (uint32_t)docs.size());
-            for (const Document& d : docs) {
-                writeValue(out, d.docId);
-                writeValue(out, d.roomId);
-                writeValue(out, (uint8_t)d.active);
-                writeString(out, d.title);
-                writeValue(out, d.chunkCount);
-                for (uint32_t i = 0; i < d.chunkCount; i++)
-                    writeString(out, chunks[d.firstChunk + i].text);
-            }
+            out << "HUF1" << Huffman::compress(plain.str());
         });
     }
 
@@ -139,8 +141,19 @@ class Engine : public IKnowledgeEngine {
 
     // The load functions return false only if a file exists but is damaged.
     bool loadDocs() {
-        ifstream in(file("engine_docs.bin"), ios::binary);
-        if (!in) return true;
+        
+        ifstream saved(file("engine_docs.bin"), ios::binary);
+        if (!saved) return true;
+        stringstream buffer;
+        buffer << saved.rdbuf();
+        string data = buffer.str();
+        if (data.compare(0, 4, "HUF1") == 0) {  // older files are not compressed
+            string plain;
+            if (!Huffman::decompress(data.substr(4), plain)) return false;
+            data = plain;
+        }
+
+        istringstream in(data);
         uint32_t count = 0;
         if (!readValue(in, count)) return false;
         for (uint32_t i = 0; i < count; i++) {

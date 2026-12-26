@@ -58,6 +58,9 @@ int main() {
     check(engine->ask(1, "What is a deadlock?").sources.empty(), "deleted notes are not used");
     engine->setDocActive(101, true);
     check(engine->topics(1).size() == before, "undo delete");
+        // Notes are compressed on disk
+    string saved = readFile(folder + "/engine_docs.bin");
+    check(saved.compare(0, 4, "HUF1") == 0 && saved.size() < dsa.size() + 2 * os.size(), "notes compressed");
 
     // Close and open again
     engine.reset(makeEngine());
