@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <iostream>
 #include <queue>
+#include <set>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -99,6 +100,21 @@ public:
             if (letters.size() > 1 && tokenize(topic) == vector<string>{letters}) return (int)v;
         }
         return -1;
+    }
+     // Steps from the nearest of the given topics to every topic within maxDistance steps.
+    unordered_map<string, int> nearby(const set<string>& topics, int maxDistance = 2) const {
+        unordered_map<string, int> steps;
+        vector<int> distance, parent;
+        for (size_t start = 0; start < names.size(); start++) {
+            if (topics.count(names[start]) == 0) continue;
+            breadthFirst((int)start, distance, parent);
+            for (size_t v = 0; v < names.size(); v++) {
+                if (distance[v] == -1 || distance[v] > maxDistance) continue;
+                auto it = steps.insert({names[v], distance[v]}).first;
+                it->second = min(it->second, distance[v]);
+            }
+        }
+        return steps;
     }
 
     // Topics connected to this one, up to maxDistance steps away, closest first.

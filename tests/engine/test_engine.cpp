@@ -39,6 +39,15 @@ int main() {
     check(!engine->chunkText(first.firstChunk).empty() && engine->chunkText(9999).empty(), "chunk text");
     check(engine->related(first.firstChunk, 2).size() == 2, "related notes");
 
+    // turtle -> reef -> coral: the first and last share no words, only the graph connects them
+    engine->ingest(3, 300, "one", "A turtle is an animal with one hard shell that swims near any reef.");
+    engine->ingest(3, 301, "two", "A reef is a long ridge made from living coral.");
+    uint32_t coral = engine->ingest(3, 302, "three", "A coral is a tiny sea creature.").firstChunk;
+    engine->ingest(3, 303, "four", "A violin is an instrument played using a bow.");
+    auto linked = engine->related(coral, 5);
+    check(linked.size() == 2 && linked[0].docId == 301 && linked[1].docId == 300,
+          "related notes use the topic graph");
+
     // Student 1 gets the weakest topic wrong
     uint32_t weak = engine->pickQuizTopics(1, 1, 3)[2];
     Vec<AnswerResult> wrong;

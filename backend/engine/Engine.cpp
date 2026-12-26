@@ -9,6 +9,8 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <queue>
+#include <sstream>
 #include <set>
 #include <string>
 #include <unordered_map>
@@ -18,6 +20,7 @@
 #include "rag/AnswerEngine.h"
 #include "rag/Chunker.h"
 #include "rag/SearchIndex.h"
+#include "rag/TopicGraph.h"
 #include "storage/Storage.h"
 using namespace std;
 
@@ -46,7 +49,6 @@ struct TopicStat {
     int64_t lastSeen = 0;
 };
 
-// Everything needed to search and quiz one room. Built again when its notes change.
 struct Room {
     vector<Chunk> chunks;        // active chunks only
     vector<uint32_t> chunkIds;   // position in chunks -> chunkId in the whole engine
@@ -54,9 +56,14 @@ struct Room {
     set<uint32_t> allTopics, quizTopics;
     SearchIndex index;
     QuizMaker maker;
+    TopicGraph graph;
+    vector<set<string>> chunkTopics;  // position in chunks -> names of its topics
 
     Room(const vector<Chunk>& c, const vector<uint32_t>& ids) : chunks(c), chunkIds(ids), maker(c) {
         index.build(chunks);
+        graph.build(maker.topicSentences(), maker.topicList(), chunks);
+        chunkTopics.resize(chunks.size());
+        for (auto& entry : maker.topicList()) chunkTopics[entry.first].insert(entry.second);
     }
 };
 
@@ -355,15 +362,46 @@ public:
         return chunkId < chunks.size() ? chunks[chunkId].text : "";
     }
 
-    // Searches the room using the chunk's own words.
+        // Scores the other chunks by shared words (search) and by connected topics (graph).
+    // Each part gives up to 1 point.
     Vec<struct Source> related(uint32_t chunkId, int maxN) override {
         lock_guard<mutex> lock(m);
         Vec<struct Source> list;
         if (chunkId >= chunks.size() || maxN <= 0) return list;
         shared_ptr<Room> room = findRoom(docs[chunks[chunkId].docIndex].roomId);
-        for (const SearchResult& r : room->index.search(chunks[chunkId].text, maxN + 1))
-            if (room->chunkIds[r.chunkId] != chunkId && (int)list.size() < maxN)
-                list.push_back(makeSource(*room, r.chunkId, r.score));
+        int count = (int)room->chunks.size();
+        vector<double> words(count, 0), links(count, 0);
+        for (const SearchResult& r : room->index.search(chunks[chunkId].text, count))
+            words[r.chunkId] = r.score;
+
+        int self = -1;  // stays -1 if this chunk's notes are deleted
+        for (int i = 0; i < count; i++)
+            if (room->chunkIds[i] == chunkId) self = i;
+        if (self != -1) {
+            words[self] = 0;
+            unordered_map<string, int> steps = room->graph.nearby(room->chunkTopics[self]);
+            for (int i = 0; i < count; i++) {
+                if (i == self) continue;
+                for (const string& topic : room->chunkTopics[i])
+                    if (steps.count(topic)) links[i] += 1.0 / (1 + steps[topic]);  // closer = more
+            }
+        }
+
+        double mostWords = 0, mostLinks = 0;
+        for (int i = 0; i < count; i++) {
+            mostWords = max(mostWords, words[i]);
+            mostLinks = max(mostLinks, links[i]);
+        }
+        priority_queue<pair<double, int>> best;
+        for (int i = 0; i < count; i++) {
+            double score = (mostWords > 0 ? words[i] / mostWords : 0) +
+                           (mostLinks > 0 ? links[i] / mostLinks : 0);
+            if (score > 0) best.push({score, -i});
+        }
+        while (!best.empty() && (int)list.size() < maxN) {
+            list.push_back(makeSource(*room, -best.top().second, best.top().first));
+            best.pop();
+        }
         return list;
     }
 
