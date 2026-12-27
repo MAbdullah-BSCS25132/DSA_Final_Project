@@ -1,0 +1,9 @@
+An operating system manages the hardware of a computer and provides services to programs. It decides which program runs, how memory is shared and how files are stored.
+
+A process is a program that is currently running. Each process has its own memory, so one process cannot damage another. A thread is a smaller unit of work inside a process. Threads of the same process share memory, which makes them fast but harder to control.
+
+A scheduler decides which process uses the processor next. Round robin scheduling gives every process a small slice of time in turn. Priority scheduling runs the most important process first, but a low priority process may wait for a very long time.
+
+A deadlock happens when two processes wait for each other and neither can continue. A mutex allows only one thread to use a shared resource at a time. A semaphore keeps a counter that limits how many threads can enter.
+
+A page table maps virtual addresses to physical addresses. Virtual memory allows a program to use more memory than the computer really has. When a needed page is not in memory, a page fault happens and the page is loaded from the disk.
