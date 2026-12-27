@@ -110,6 +110,7 @@ struct QuizCreateResult {
 struct SubmitResult {
     QuizStatus status;
     QuizGrade grade;
+    int32_t points = 0;
 };
 
 Json roomJson(const RoomInfo& r, bool isMember) {
@@ -268,6 +269,53 @@ bool requireEngine(AppContext& app, httplib::Response& res) {
     if (app.engine) return true;
     sendError(res, 503, "no_engine", "the knowledge engine is not running");
     return false;
+}
+
+
+bool parseInt64(const std::string& s, int64_t& out) {
+    if (s.empty() || s.size() > 18) return false;
+    int64_t v = 0;
+    for (char c : s) {
+        if (c < '0' || c > '9') return false;
+        v = v * 10 + (c - '0');
+    }
+    out = v;
+    return true;
+}
+
+const char* eventName(uint8_t type) {
+    switch (type) {
+        case EV_UPLOAD:   return "upload";
+        case EV_QUESTION: return "question";
+        case EV_QUIZ:     return "quiz";
+        case EV_DELETE:   return "delete";
+        case EV_RESTORE:  return "restore";
+        default:          return "other";
+    }
+}
+
+const char* masteryLabel(float ema) {
+    if (ema >= 0.7f) return "strong";
+    if (ema >= 0.4f) return "learning";
+    return "weak";
+}
+
+Json eventJson(AppContext& app, const EventInfo& e) {
+    std::string name;
+    uint8_t role = 0;
+    app.auth.getUser(e.userId, name, role);
+
+    Json j = Json::object();
+    j.set("seq", e.seq)
+     .set("ts", e.ts)
+     .set("type", eventName(e.type))
+     .set("userId", e.userId)
+     .set("user", name)
+     .set("roomId", e.roomId)
+     .set("refId", e.refId)
+     .set("value", e.value)
+     .set("detail", e.detail);
+    return j;
 }
 
 }  // namespace
@@ -433,6 +481,7 @@ void registerRoutes(httplib::Server& svr, AppContext& app) {
         }, r);
         if (!queued) return sendBusy(res);
         if (r.status != DocStatus::OK) return sendDocError(res, r.status);
+        app.events.append(nowSec(), userId, roomId, EV_UPLOAD, r.info.docId, 0, r.info.title);
         Json j = docJson(app, r.info);
         j.set("firstChunk", r.info.firstChunk);
         sendJson(res, 201, j);
@@ -456,6 +505,7 @@ void registerRoutes(httplib::Server& svr, AppContext& app) {
         }, r);
         if (!queued) return sendBusy(res);
         if (r.status != DocStatus::OK) return sendDocError(res, r.status);
+        app.events.append(nowSec(), userId, before.roomId, EV_DELETE, docId, 0, before.title);
         Json j = Json::object();
         j.set("ok", true).set("docId", docId);
         sendJson(res, 200, j);
@@ -474,6 +524,7 @@ void registerRoutes(httplib::Server& svr, AppContext& app) {
         }, r);
         if (!queued) return sendBusy(res);
         if (r.status != DocStatus::OK) return sendDocError(res, r.status);
+        app.events.append(nowSec(), userId, r.info.roomId, EV_RESTORE, r.info.docId, 0, r.info.title);
         Json j = docJson(app, r.info);
         j.set("roomId", r.info.roomId);
         sendJson(res, 200, j);
@@ -586,6 +637,7 @@ void registerRoutes(httplib::Server& svr, AppContext& app) {
        }
 
       if (!answer.usedModel) app.limiter.refund(userId);
+      app.events.append(nowSec(), userId, roomId, EV_QUESTION, 0, 0, question);
        Json j = answerJson(app, answer);
        j.set("cached", false)
         .set("limit", limitJson(app, userId, nowSec()));
@@ -743,6 +795,8 @@ void registerRoutes(httplib::Server& svr, AppContext& app) {
                             item.correct =
                                 r.grade.questions[i].chosen ==
                                 r.grade.questions[i].correct;
+                            if (item.correct)
+                                r.points += r.grade.questions[i].origin == 0 ? 2 : 1;
                             recorded.push_back(item);
                         }
 
@@ -766,6 +820,10 @@ void registerRoutes(httplib::Server& svr, AppContext& app) {
 
         if (result.status != QuizStatus::OK)
             return sendQuizError(res, result.status);
+
+        app.events.append(nowSec(), userId, result.grade.info.roomId,
+                          EV_QUIZ, result.grade.info.quizId, result.points, "quiz");
+        app.leaderboard.add(result.grade.info.roomId, userId, result.points);
 
         Vec<TopicInfo> topics =
             app.engine->topics(result.grade.info.roomId);
@@ -803,10 +861,234 @@ void registerRoutes(httplib::Server& svr, AppContext& app) {
         Json response = Json::object();
 
         response.set("quizId", result.grade.info.quizId)
+                .set("points", result.points)
                 .set("score", result.grade.info.score)
                 .set("total", result.grade.info.count)
                 .set("results", items);
 
         sendJson(res, 200, response);
     });
+
+    // Get room leaderboard.
+    svr.Get(R"(/rooms/(\d+)/leaderboard)", [&app](const httplib::Request& req, httplib::Response& res) {
+        uint32_t userId = 0;
+        if (!requireAuth(app, req, res, userId)) return;
+
+        uint32_t roomId = 0;
+        if (!requireRoomMember(app, req, res, userId, roomId)) return;
+
+        uint32_t limit = 10;
+        std::string topParam = req.get_param_value("top");
+        if (!topParam.empty() &&
+            (!parseId(topParam, limit) || limit == 0 || limit > 50))
+            return sendError(res, 400, "bad_top", "top must be between 1 and 50");
+
+        Vec<LeaderboardEntry> entries = app.leaderboard.top(roomId, limit);
+        Json players = Json::array();
+
+        for (size_t i = 0; i < entries.size(); ++i) {
+            std::string username;
+            uint8_t role = 0;
+            app.auth.getUser(entries[i].userId, username, role);
+
+            Json item = Json::object();
+            item.set("rank", static_cast<int>(i + 1))
+                .set("userId", entries[i].userId)
+                .set("username", username)
+                .set("score", entries[i].points);
+            players.push(item);
+        }
+
+        uint32_t rank = app.leaderboard.rankOf(roomId, userId);
+        Json me = Json();
+
+        if (rank != 0) {
+            me = Json::object();
+            me.set("rank", rank)
+              .set("score", app.leaderboard.scoreOf(roomId, userId));
+        }
+
+        Json response = Json::object();
+        response.set("players", players)
+                .set("me", me)
+                .set("total", static_cast<int>(app.leaderboard.size(roomId)));
+
+        sendJson(res, 200, response);
+    });
+
+
+    // Get room leaderboard.
+    svr.Get(R"(/rooms/(\d+)/leaderboard)", [&app](const httplib::Request& req, httplib::Response& res) {
+        uint32_t userId = 0;
+        if (!requireAuth(app, req, res, userId)) return;
+
+        uint32_t roomId = 0;
+        if (!requireRoomMember(app, req, res, userId, roomId)) return;
+
+        uint32_t limit = 10;
+        std::string topParam = req.get_param_value("top");
+        if (!topParam.empty() &&
+            (!parseId(topParam, limit) || limit == 0 || limit > 50))
+            return sendError(res, 400, "bad_top", "top must be between 1 and 50");
+
+        Vec<LeaderboardEntry> entries = app.leaderboard.top(roomId, limit);
+        Json players = Json::array();
+
+        for (size_t i = 0; i < entries.size(); ++i) {
+            std::string username;
+            uint8_t role = 0;
+            app.auth.getUser(entries[i].userId, username, role);
+
+            Json item = Json::object();
+            item.set("rank", static_cast<int>(i + 1))
+                .set("userId", entries[i].userId)
+                .set("username", username)
+                .set("score", entries[i].points);
+            players.push(item);
+        }
+
+        uint32_t rank = app.leaderboard.rankOf(roomId, userId);
+        Json me = Json();
+
+        if (rank != 0) {
+            me = Json::object();
+            me.set("rank", rank)
+              .set("score", app.leaderboard.scoreOf(roomId, userId));
+        }
+
+        Json response = Json::object();
+        response.set("players", players)
+                .set("me", me)
+                .set("total", static_cast<int>(app.leaderboard.size(roomId)));
+
+        sendJson(res, 200, response);
+    });
+
+
+    // Get room activity feed.
+    svr.Get(R"(/rooms/(\d+)/feed)", [&app](const httplib::Request& req, httplib::Response& res) {
+        uint32_t userId = 0;
+        if (!requireAuth(app, req, res, userId)) return;
+
+        uint32_t roomId = 0;
+        if (!requireRoomMember(app, req, res, userId, roomId)) return;
+
+        int64_t since = 0;
+        std::string sinceParam = req.get_param_value("since");
+        if (!sinceParam.empty() && !parseInt64(sinceParam, since))
+            return sendError(res, 400, "bad_since", "since must be a non-negative integer");
+
+        uint64_t last = 0;
+        Vec<EventInfo> events = app.events.roomSince(
+            roomId,
+            static_cast<uint64_t>(since),
+            eventBit(EV_UPLOAD) | eventBit(EV_QUIZ),
+            50,
+            last
+        );
+
+        Json items = Json::array();
+        for (size_t i = 0; i < events.size(); ++i)
+            items.push(eventJson(app, events[i]));
+
+        Json response = Json::object();
+        response.set("events", items)
+                .set("last", last);
+
+        sendJson(res, 200, response);
+    });
+
+
+    // Get personal learning progress across rooms.
+    svr.Get("/me/progress", [&app](const httplib::Request& req, httplib::Response& res) {
+        uint32_t userId = 0;
+        if (!requireAuth(app, req, res, userId)) return;
+        if (!requireEngine(app, res)) return;
+
+        int64_t from = 0;
+        int64_t to = nowSec();
+
+        std::string fromParam = req.get_param_value("from");
+        std::string toParam = req.get_param_value("to");
+
+        if (!fromParam.empty() && !parseInt64(fromParam, from))
+            return sendError(res, 400, "bad_from", "from must be a non-negative integer");
+
+        if (!toParam.empty() && !parseInt64(toParam, to))
+            return sendError(res, 400, "bad_to", "to must be a non-negative integer");
+
+        if (from > to)
+            return sendError(res, 400, "bad_range", "from must not be greater than to");
+
+        Vec<RoomInfo> rooms;
+
+        std::string roomParam = req.get_param_value("room");
+        if (!roomParam.empty()) {
+            uint32_t roomId = 0;
+            RoomInfo room;
+
+            if (!parseId(roomParam, roomId))
+                return sendError(res, 404, "not_found", "no such room");
+
+            if (!app.rooms.getRoom(roomId, room))
+                return sendError(res, 404, "not_found", "no such room");
+
+            if (!app.rooms.isMember(roomId, userId))
+                return sendError(res, 403, "not_member", "join the room first");
+
+            rooms.push_back(room);
+        } else {
+            rooms = app.rooms.roomsOf(userId);
+        }
+
+        Json roomArray = Json::array();
+
+        for (size_t i = 0; i < rooms.size(); ++i) {
+            const RoomInfo& room = rooms[i];
+
+            Vec<TopicMastery> topics = app.engine->mastery(userId, room.roomId);
+            Json mastery = Json::array();
+
+            for (size_t k = 0; k < topics.size(); ++k) {
+                Json item = Json::object();
+                item.set("topicId", topics[k].topicId)
+                    .set("path", topics[k].path)
+                    .set("mastery", topics[k].ema)
+                    .set("label", masteryLabel(topics[k].ema))
+                    .set("attempts", topics[k].attempts)
+                    .set("correct", topics[k].correct)
+                    .set("lastSeen", topics[k].lastSeen);
+                mastery.push(item);
+            }
+
+            Vec<EventInfo> history = app.events.forUser(
+                userId, room.roomId, from, to
+            );
+
+            Json historyArray = Json::array();
+            for (size_t k = 0; k < history.size(); ++k)
+                historyArray.push(eventJson(app, history[k]));
+
+            Json leaderboard = Json::object();
+            leaderboard.set("rank", app.leaderboard.rankOf(room.roomId, userId))
+                       .set("points", app.leaderboard.scoreOf(room.roomId, userId));
+
+            Json item = Json::object();
+            item.set("roomId", room.roomId)
+                .set("room", room.name)
+                .set("mastery", mastery)
+                .set("history", historyArray)
+                .set("leaderboard", leaderboard);
+
+            roomArray.push(item);
+        }
+
+        Json response = Json::object();
+        response.set("from", from)
+                .set("to", to)
+                .set("rooms", roomArray);
+
+        sendJson(res, 200, response);
+    });
+
 }
