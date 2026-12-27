@@ -12,6 +12,8 @@ void test_answercache();
 void test_worker();
 void test_json();
 void test_quiz();
+void test_events();
+void test_leaderboard();
 
 int main() {
     test_binaryfile();
@@ -28,6 +30,8 @@ int main() {
     test_worker();
     test_json();
     test_quiz();
+    test_events();
+    test_leaderboard();
 
     if (g_failures == 0) std::printf("ALL TESTS PASSED\n");
     return g_failures == 0 ? 0 : 1;
