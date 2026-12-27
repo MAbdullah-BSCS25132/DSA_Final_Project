@@ -1,0 +1,13 @@
+A data structure is a way of organizing data so that a program can use it efficiently. Choosing the right structure often matters more than writing clever code, because it decides how fast the program can search, insert and delete.
+
+An array stores its elements next to each other in memory. Reading any element by its index takes constant time. Inserting in the middle is slow, because every element after that position has to move one place. A dynamic array solves the problem of fixed size by allocating a bigger block when it becomes full and copying the old elements into it.
+
+A linked list stores each element in a separate node, and each node holds a pointer to the next one. Inserting or deleting a node takes constant time once we know its position. However, there is no direct access by index, so finding an element means walking through the list from the start.
+
+A stack follows the last in, first out rule. The last element pushed is the first one popped. Stacks are used for function calls, undo operations and checking balanced brackets. A queue follows the first in, first out rule. The element that arrives first is served first. Queues are used for printer jobs, task scheduling and breadth first search.
+
+A binary search tree keeps smaller values in the left subtree and larger values in the right subtree. Searching takes logarithmic time when the tree is balanced. If the values are inserted in sorted order, the tree becomes a long chain and searching takes linear time. An AVL tree fixes this problem by performing rotations. After every insertion or deletion, it checks that the heights of the left and right subtrees differ by at most one.
+
+A hash table stores key and value pairs. A hash function converts the key into an index of an array. On average, searching, inserting and deleting take constant time. When two keys produce the same index, a collision happens. Chaining handles collisions by keeping a list of entries at each index. When the table becomes too full, it is made larger and all the keys are inserted again, which is called rehashing.
+
+A graph is made of vertices connected by edges. Breadth first search visits the vertices level by level using a queue, and it finds the shortest path in an unweighted graph. Depth first search goes as deep as possible before turning back, and it uses a stack or recursion.
