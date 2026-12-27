@@ -199,10 +199,13 @@ public:
        // No topics means a quiz on everything. May return fewer than count questions.
     // Up to 60% of the questions come from weak topics, or all of them if onlyWeak.
     vector<QuizItem> makeQuiz(int count = 5, const vector<string>& topics = {},
-                              const vector<string>& weak = {}, bool onlyWeak = false) {
+                            const vector<string>& weak = {}, bool onlyWeak = false) {
+        vector<Item> candidates = definitions;
+        candidates.insert(candidates.end(), keywords.begin(), keywords.end());
+
         vector<QuizItem> all;
-        addQuestions(all, definitions, topics, definitions.size());
-        addQuestions(all, keywords, topics, definitions.size() + keywords.size());
+        addQuestions(all, candidates, topics, candidates.size());
+
         return favourWeak(all, (size_t)count, weak, onlyWeak);
     }
 
