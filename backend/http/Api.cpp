@@ -570,7 +570,7 @@ void registerRoutes(httplib::Server& svr, AppContext& app) {
                app.modelWorker,
                [&app, roomId, question]() {
                    Answer result = app.engine->ask(roomId, question);
-                   app.cache.put(roomId, question, result);
+                   if (result.usedModel) app.cache.put(roomId, question, result);
                    return result;
                },
                answer
@@ -585,6 +585,7 @@ void registerRoutes(httplib::Server& svr, AppContext& app) {
            return sendBusy(res);
        }
 
+      if (!answer.usedModel) app.limiter.refund(userId);
        Json j = answerJson(app, answer);
        j.set("cached", false)
         .set("limit", limitJson(app, userId, nowSec()));
