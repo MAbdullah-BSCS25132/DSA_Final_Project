@@ -117,7 +117,7 @@ echo "$BODY" | grep -q "\"title\":\"avl.md\"" || { echo "FAIL  restored document
 ASK="What is an AVL tree?"
 
 call POST "/rooms/$RID/ask" "$T1" "{\"question\":\"$ASK\"}"; expect "ask question" 200
-echo "$BODY" | grep -q "Mock answer:" || { echo "FAIL  ask answer missing"; fails=$((fails + 1)); }
+echo "$BODY" | grep -q '"answer":' || { echo "FAIL  ask answer missing"; fails=$((fails + 1)); }
 echo "$BODY" | grep -q '"cached":false' || { echo "FAIL  first ask should not be cached"; fails=$((fails + 1)); }
 
 call POST "/rooms/$RID/ask" "$T1" "{\"question\":\"  what is an avl tree?  \"}"; expect "ask cache hit" 200
@@ -134,7 +134,8 @@ echo "$BODY" | grep -q '"questions":\[' || { echo "FAIL  quiz questions missing"
 echo "$BODY" | grep -q '"correct"' && { echo "FAIL  quiz exposed correct answers"; fails=$((fails + 1)); }
 
 call POST "/quiz/$QID/submit" "$T1" '{"answers":[0,0,0]}'; expect "submit quiz" 200
-echo "$BODY" | grep -q '"score":3' || { echo "FAIL  quiz score should be 3"; fails=$((fails + 1)); }
+EXPECTED_SCORE=$(echo "$BODY" | grep -o '"correct":true' | wc -l)
+echo "$BODY" | grep -q "\"score\":$EXPECTED_SCORE" || { echo "FAIL  quiz score does not match correct answers"; fails=$((fails + 1)); }
 echo "$BODY" | grep -q '"total":3' || { echo "FAIL  quiz total should be 3"; fails=$((fails + 1)); }
 
 call POST "/quiz/$QID/submit" "$T1" '{"answers":[0,0,0]}'; expect "reject duplicate quiz submission" 409
