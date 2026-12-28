@@ -79,6 +79,57 @@ string toLower(string s) {
     return s;
 }
 
+// The words that matter in a text. "stacks" and "stack" count as the same word.
+set<string> keyWords(const string& text) {
+    set<string> words;
+    for (string word : tokenize(text)) {
+        if (isStopWord(word)) continue;
+        if (word.size() > 3 && word.back() == 's') word.pop_back();
+        words.insert(word);
+    }
+    return words;
+}
+
+struct Passage {
+    string text;
+    int score = -1;
+};
+
+// Finds the sentence of a chunk that shares the most words with the question and the answer.
+// Words from the question count double.
+Passage bestPassage(const string& chunk, const set<string>& question, const set<string>& answer) {
+    const int maxWords = 40;  // notes without full stops are cut here
+    if (chunk.empty()) return Passage();
+    vector<string> sentences(1);
+    int count = 0;
+    istringstream in(chunk);
+    for (string word; in >> word;) {
+        if (count > 0) sentences.back() += ' ';
+        sentences.back() += word;
+        char last = word.back();
+        if (last == '.' || last == '!' || last == '?' || ++count == maxWords) {
+            sentences.push_back("");
+            count = 0;
+        }
+    }
+    if (sentences.back().empty() && sentences.size() > 1) sentences.pop_back();
+
+    Passage best;
+    for (size_t i = 0; i < sentences.size(); i++) {
+        Passage p;
+        p.text = sentences[i];
+        p.score = 0;
+        for (const string& word : keyWords(p.text))
+            p.score += 2 * (int)question.count(word) + (int)answer.count(word);
+        // A chunk can start or end in the middle of a sentence, so prefer a whole sentence.
+        bool cutStart = i == 0 && islower((unsigned char)p.text[0]);
+        bool cutEnd = i + 1 == sentences.size() && isalnum((unsigned char)p.text.back());
+        if ((cutStart || cutEnd) && p.score > 0) p.score--;
+        if (p.score > best.score) best = p;
+    }
+    return best;
+}
+
 class Engine : public IKnowledgeEngine {
     mutex m;  // the server may call from several threads
     string folder = "data";
@@ -479,9 +530,25 @@ public:
         answer.usedModel = !result.sources.empty();
         if (!answer.usedModel) return answer;
 
+        // Show the sentence that supports the answer, best match first.
         lock_guard<mutex> lock(m);
-        for (const SearchResult& r : room->index.search(question, topK))
-            answer.sources.push_back(makeSource(*room, r.chunkId, r.score));
+        set<string> questionWords = keyWords(question), answerWords = keyWords(answer.text);
+        vector<pair<int, Source>> found;
+        for (const SearchResult& r : room->index.search(question, topK)) {
+            Passage p = bestPassage(room->chunks[r.chunkId].text, questionWords, answerWords);
+            Source source = makeSource(*room, r.chunkId, r.score);
+            source.snippet = p.text;
+            found.push_back({p.score, source});
+        }
+        stable_sort(found.begin(), found.end(),
+                    [](const auto& a, const auto& b) { return a.first > b.first; });
+        for (const auto& f : found) {
+            // Skip a chunk that only mentions the topic, or repeats a sentence (chunks overlap).
+            bool skip = !answer.sources.empty() && f.first * 2 <= found[0].first;
+            for (const Source& s : answer.sources)
+                skip = skip || s.snippet.find(f.second.snippet) != string::npos;
+            if (!skip) answer.sources.push_back(f.second);
+        }
         return answer;
     }
 
