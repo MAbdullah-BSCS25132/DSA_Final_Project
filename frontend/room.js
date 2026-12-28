@@ -9,17 +9,34 @@ export async function roomPage(box, roomId, tab, alive) {
   if (!room) throw new Error("You are not in this room. Open Rooms and join it with its code.");
   if (!tabs[tab]) tab = "ask";
 
-  const code = localStorage.getItem("code-" + roomId);
+  const canDelete = room.ownerId === session.user.userId || session.user.role === "admin";
   const body = h("div", { class: "tab" }, h("p", { class: "meta" }, "Loading…"));
   box.replaceChildren(
     h("div", { class: "roomhead" },
       h("h1", {}, room.name),
       h("p", { class: "meta" }, plural(room.memberCount, "member"),
-        code && room.ownerId === session.user.userId && [". Join code: ", h("strong", { class: "code" }, code)])),
+        room.joinCode && [". Join code: ", h("strong", { class: "code" }, room.joinCode)]),
+      canDelete && deleteBox(room)),
     h("nav", { class: "tabs", "aria-label": "Room" }, Object.entries(tabs).map(([key, name]) =>
       h("a", { href: `#/room/${roomId}/${key}`, "aria-current": key === tab && "page" }, name))),
     body);
   await { ask: askTab, notes: notesTab, quiz: quizTab, leaderboard: boardTab }[tab](body, roomId, alive);
+}
+
+// Deleting a room cannot be undone, so the button asks once more first.
+function deleteBox(room) {
+  const box = h("div", { class: "deleteroom" });
+  const closed = () => box.replaceChildren(h("button", { class: "danger", onclick: () => { open(); box.querySelector(".link").focus(); } }, "Delete room"));
+  const open = () => box.replaceChildren(
+    form({}, h("p", {}, `Delete ${room.name} and all its notes for ${plural(room.memberCount, "member")}? This cannot be undone.`),
+      "Delete room", async () => {
+        await api("DELETE", `/rooms/${room.roomId}`);
+        location.hash = "#/rooms";
+        toast(`Deleted ${room.name}.`);
+      }),
+    h("button", { class: "link", onclick: () => { closed(); box.querySelector("button").focus(); } }, "Keep the room"));
+  closed();
+  return box;
 }
 
 /* ---------- reading a passage ---------- */

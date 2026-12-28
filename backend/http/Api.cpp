@@ -383,8 +383,12 @@ void registerRoutes(httplib::Server& svr, AppContext& app) {
         if (!requireAuth(app, req, res, userId)) return;
         Vec<RoomInfo> rooms = app.rooms.list(req.get_param_value("q"));
         Json arr = Json::array();
-        for (size_t i = 0; i < rooms.size(); ++i)
-            arr.push(roomJson(rooms[i], app.rooms.isMember(rooms[i].roomId, userId)));
+        for (size_t i = 0; i < rooms.size(); ++i) {
+            Json room = roomJson(rooms[i], app.rooms.isMember(rooms[i].roomId, userId));
+            std::string code;   // members can see the code, to invite classmates
+            if (app.rooms.joinCodeFor(rooms[i].roomId, userId, code)) room.set("joinCode", code);
+            arr.push(room);
+        }
         Json j = Json::object();
         j.set("rooms", arr);
         sendJson(res, 200, j);
@@ -437,6 +441,34 @@ void registerRoutes(httplib::Server& svr, AppContext& app) {
         if (r.status == RoomStatus::BAD_CODE) return sendError(res, 403, "bad_code", "wrong join code");
         if (r.status == RoomStatus::ALREADY_MEMBER) return sendError(res, 409, "already_member", "you are already in this room");
         sendError(res, 500, "io_error", "could not save membership");
+    });
+
+    // Delete a room and its documents (owner or admin).
+    svr.Delete(R"(/rooms/(\d+))", [&app](const httplib::Request& req, httplib::Response& res) {
+        uint32_t userId = 0;
+        if (!requireAuth(app, req, res, userId)) return;
+        uint32_t roomId = 0;
+        if (!parseId(req.matches[1], roomId)) return sendError(res, 404, "not_found", "no such room");
+        bool admin = isAdminUser(app, userId);
+        StatusResult r{};
+        bool queued = onWriter<StatusResult>(app, [&app, roomId, userId, admin]() {
+            StatusResult x{};
+            x.status = app.rooms.deleteRoom(roomId, userId, admin);
+            if (x.status != RoomStatus::OK) return x;
+            app.cache.clearRoom(roomId);
+            if (app.docs.removeRoom(roomId, nowSec()) != DocStatus::OK) x.status = RoomStatus::IO_ERROR;
+            return x;
+        }, r);
+        if (!queued) return sendBusy(res);
+        if (r.status == RoomStatus::OK) {
+            Json j = Json::object();
+            j.set("ok", true).set("roomId", roomId);
+            return sendJson(res, 200, j);
+        }
+        if (r.status == RoomStatus::NOT_FOUND) return sendError(res, 404, "not_found", "no such room");
+        if (r.status == RoomStatus::NOT_OWNER)
+            return sendError(res, 403, "not_owner", "only the person who created the room can delete it");
+        sendError(res, 500, "io_error", "could not delete the room");
     });
 
     // List documents in a room.
@@ -772,6 +804,11 @@ void registerRoutes(httplib::Server& svr, AppContext& app) {
 
             chosen.push_back(static_cast<uint8_t>(n));
         }
+
+        QuizInfo quiz;
+        RoomInfo quizRoom;
+        if (app.quizzes.getQuiz(quizId, quiz) && !app.rooms.getRoom(quiz.roomId, quizRoom))
+            return sendError(res, 404, "not_found", "this quiz's room was deleted");
 
         SubmitResult result{};
 

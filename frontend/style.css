@@ -115,6 +115,13 @@ summary { cursor: pointer; color: var(--pen); padding: .4rem 0; margin-bottom: .
 
 /* room */
 .roomhead h1 { margin-bottom: .25rem; }
+.roomhead .meta { margin-bottom: .25rem; }
+.deleteroom { margin-bottom: .75rem; }
+.deleteroom > .danger { padding: 0; }
+.deleteroom form p:first-child { margin: .75rem 0; font-weight: 600; }
+.deleteroom .primary { background: var(--red); border-color: var(--red); }
+.deleteroom .primary:hover { background: #8c1721; }
+.deleteroom > .link { margin-top: .5rem; }
 .code { color: var(--ink); letter-spacing: .08em; user-select: all; }
 .tabs { display: flex; flex-wrap: wrap; gap: 0 1.75rem; border-bottom: 1px solid var(--line); margin-bottom: 2rem; }
 .tabs a { color: var(--ink); text-decoration: none; padding: .6rem 0; }

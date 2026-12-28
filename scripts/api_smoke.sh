@@ -141,6 +141,23 @@ echo "$BODY" | grep -q '"total":3' || { echo "FAIL  quiz total should be 3"; fai
 call POST "/quiz/$QID/submit" "$T1" '{"answers":[0,0,0]}'; expect "reject duplicate quiz submission" 409
 call POST "/quiz/$QID/submit" "$T2" '{"answers":[0,0,0]}'; expect "reject quiz submission by another user" 403
 
+# Join code and room deletion
+call GET /rooms "$T2" ""; expect "browse with join codes" 200
+echo "$BODY" | grep -q "\"joinCode\":\"$CODE\"" || { echo "FAIL  member cannot see the join code"; fails=$((fails + 1)); }
+call GET /rooms "$T3" ""; expect "browse as outsider" 200
+echo "$BODY" | grep -q "\"joinCode\":\"$CODE\"" && { echo "FAIL  outsider can see the join code"; fails=$((fails + 1)); }
+
+call DELETE "/docs/$D1" "$T1" ""; expect "delete document before its room" 200
+call DELETE "/rooms/$RID" "$T2" ""; expect "member cannot delete room" 403
+call DELETE "/rooms/$RID" "$T1" ""; expect "owner deletes room" 200
+call DELETE "/rooms/$RID" "$T1" ""; expect "delete room twice" 404
+call GET "/rooms/$RID/docs" "$T1" ""; expect "deleted room has no documents page" 404
+call GET "/docs/$D2/chunks/0" "$T1" ""; expect "documents went with the room" 404
+call POST "/docs/undo-delete" "$T1" "{}"; expect "cannot restore into a deleted room" 404
+call POST "/rooms/$RID/join" "$T3" "{\"code\":\"$CODE\"}"; expect "cannot join deleted room" 404
+call POST /rooms "$T1" "{\"name\":\"$ROOM\"}"; expect "deleted room's name is free" 201
+call DELETE "/rooms/$(field roomId)" "$T1" ""; expect "clean up" 200
+
 # Logout and CORS
 call POST /auth/logout "$T2" "{}"; expect "logout" 200
 call GET /rooms "$T2" ""; expect "token dead after logout" 401

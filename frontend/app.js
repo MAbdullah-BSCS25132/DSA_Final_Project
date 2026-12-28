@@ -107,8 +107,6 @@ async function roomsPage(main) {
         h("p", {}, "One room per course works well. Everyone in it shares the same notes."),
         form({}, field("Room name", { name: "name", required: true, minlength: 3, maxlength: 47, autocomplete: "off" }), "Create room", async (f) => {
           const made = await api("POST", "/rooms", { name: f.name.value.trim() });
-          // The server shows a join code only once, so keep it in this browser.
-          localStorage.setItem("code-" + made.roomId, made.joinCode);
           location.hash = `#/room/${made.roomId}/notes`;
           toast("Room created. Its join code is " + made.joinCode + ".");
         }))));

@@ -87,6 +87,23 @@ void test_rooms() {
         CHECK(s.join(1, 4, codeA, 300) == RoomStatus::OK);
         CHECK(s.createRoom("Operating Systems", 4, 301, id, code) == RoomStatus::OK); CHECK(id == 5);
         CHECK(s.createRoom("databases", 4, 302, id, code) == RoomStatus::NAME_TAKEN);
+
+        // delete: owner or admin only, and the name becomes free
+        CHECK(s.deleteRoom(1, 2) == RoomStatus::NOT_OWNER); CHECK(s.isMember(1, 2));
+        CHECK(s.deleteRoom(1, 1) == RoomStatus::OK);
+        CHECK(s.deleteRoom(1, 1) == RoomStatus::NOT_FOUND);
+        CHECK(s.deleteRoom(3, 1, true) == RoomStatus::OK);          // admin
+        CHECK(!s.getRoom(1, ri)); CHECK(!s.isMember(1, 1)); CHECK(!s.isLocked(1));
+        CHECK(s.join(1, 9, codeA, 303) == RoomStatus::NOT_FOUND);
+        CHECK(s.roomsOf(2).size() == 1); CHECK(s.list("ds").size() == 0);
+        CHECK(s.createRoom("DSA Section A", 4, 304, id, code) == RoomStatus::OK); CHECK(id == 6);
+    }
+    {   // restart: deleted rooms stay deleted
+        RoomService s;
+        CHECK(s.open(rp, mp));
+        RoomInfo ri;
+        CHECK(s.list().size() == 4); CHECK(!s.getRoom(1, ri)); CHECK(!s.isMember(1, 2));
+        CHECK(s.findByName("dsa section a", ri)); CHECK(ri.roomId == 6 && ri.memberCount == 1);
     }
     std::remove(rp); std::remove(mp);
 }

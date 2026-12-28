@@ -21,7 +21,8 @@ struct RoomRecord {
     int64_t  createdAt;
     char     joinCode[8];
     uint8_t  locked;
-    uint8_t  pad[7];
+    uint8_t  deleted;      // was padding, so rooms saved before this are 0 = not deleted
+    uint8_t  pad[6];
 };
 static_assert(sizeof(RoomRecord) == 80, "rooms.bin record must be 80 bytes");
 
@@ -57,7 +58,7 @@ public:
             RoomRecord r{};
             if (!roomsFile_.read(i, r) || r.roomId != i + 1) return false;
             rooms_.push_back(r);
-            byName_[lower(nameOf(r))] = r.roomId;
+            if (!r.deleted) byName_[lower(nameOf(r))] = r.roomId;
         }
         for (uint32_t i = 0; i < membersFile_.count(); ++i) {
             MemberRecord m{};
@@ -97,7 +98,7 @@ public:
 
     RoomStatus join(uint32_t roomId, uint32_t userId, const std::string& code, int64_t now) {
         std::lock_guard<std::mutex> g(m_);
-        if (roomId == 0 || roomId > rooms_.size() || userId == 0) return RoomStatus::NOT_FOUND;
+        if (!exists(roomId) || userId == 0) return RoomStatus::NOT_FOUND;
         if (memberKeys_.find(memberKey(roomId, userId))) return RoomStatus::ALREADY_MEMBER;
         const RoomRecord& r = rooms_[roomId - 1];
         if (upper(code) != std::string(r.joinCode, strnlen(r.joinCode, sizeof r.joinCode)))
@@ -108,7 +109,7 @@ public:
     // Only the owner (or an admin) can lock a room. A locked room refuses uploads (checked by the upload code).
     RoomStatus setLocked(uint32_t roomId, uint32_t userId, bool locked, bool isAdmin = false) {
         std::lock_guard<std::mutex> g(m_);
-        if (roomId == 0 || roomId > rooms_.size()) return RoomStatus::NOT_FOUND;
+        if (!exists(roomId)) return RoomStatus::NOT_FOUND;
         RoomRecord& r = rooms_[roomId - 1];
         if (r.ownerId != userId && !isAdmin) return RoomStatus::NOT_OWNER;
         r.locked = locked ? 1 : 0;
@@ -117,19 +118,34 @@ public:
         return RoomStatus::OK;
     }
 
+    // Only the owner (or an admin) can delete a room. The record stays in the file, marked as deleted,
+    // because a room's position in the file is its id. Its name can be used again.
+    RoomStatus deleteRoom(uint32_t roomId, uint32_t userId, bool isAdmin = false) {
+        std::lock_guard<std::mutex> g(m_);
+        if (!exists(roomId)) return RoomStatus::NOT_FOUND;
+        RoomRecord r = rooms_[roomId - 1];
+        if (r.ownerId != userId && !isAdmin) return RoomStatus::NOT_OWNER;
+        r.deleted = 1;
+        if (!roomsFile_.write(roomId - 1, r)) return RoomStatus::IO_ERROR;
+        roomsFile_.flush();
+        rooms_[roomId - 1] = r;
+        byName_.erase(lower(nameOf(r)));
+        return RoomStatus::OK;
+    }
+
     bool isMember(uint32_t roomId, uint32_t userId) {
         std::lock_guard<std::mutex> g(m_);
-        return memberKeys_.find(memberKey(roomId, userId)) != nullptr;
+        return exists(roomId) && memberKeys_.find(memberKey(roomId, userId)) != nullptr;
     }
 
     bool isLocked(uint32_t roomId) {
         std::lock_guard<std::mutex> g(m_);
-        return roomId != 0 && roomId <= rooms_.size() && rooms_[roomId - 1].locked;
+        return exists(roomId) && rooms_[roomId - 1].locked;
     }
 
     bool getRoom(uint32_t roomId, RoomInfo& out) {
         std::lock_guard<std::mutex> g(m_);
-        if (roomId == 0 || roomId > rooms_.size()) return false;
+        if (!exists(roomId)) return false;
         out = info(roomId);
         return true;
     }
@@ -159,14 +175,14 @@ public:
         std::lock_guard<std::mutex> g(m_);
         Vec<RoomInfo> out;
         for (size_t i = 0; i < members_.size(); ++i)
-            if (members_[i].userId == userId) out.push_back(info(members_[i].roomId));
+            if (members_[i].userId == userId && exists(members_[i].roomId)) out.push_back(info(members_[i].roomId));
         return out;
     }
 
     // Members may see the join code (to invite classmates).
     bool joinCodeFor(uint32_t roomId, uint32_t userId, std::string& code) {
         std::lock_guard<std::mutex> g(m_);
-        if (roomId == 0 || roomId > rooms_.size()) return false;
+        if (!exists(roomId)) return false;
         if (!memberKeys_.find(memberKey(roomId, userId))) return false;
         const RoomRecord& r = rooms_[roomId - 1];
         code.assign(r.joinCode, strnlen(r.joinCode, sizeof r.joinCode));
@@ -175,6 +191,9 @@ public:
 
 private:
     // ---- helpers (the mutex is already held when these run) ----
+    bool exists(uint32_t roomId) const {
+        return roomId != 0 && roomId <= rooms_.size() && !rooms_[roomId - 1].deleted;
+    }
     bool addMember(uint32_t roomId, uint32_t userId, int64_t now) {
         MemberRecord m{};
         m.roomId = roomId; m.userId = userId; m.joinedAt = now;

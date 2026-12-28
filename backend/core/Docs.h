@@ -129,6 +129,24 @@ public:
         return DocStatus::OK;
     }
 
+    // Deletes every document of a deleted room. They cannot be restored, so they do not go in the bin.
+    DocStatus removeRoom(uint32_t roomId, int64_t now) {
+        Vec<uint32_t> removed;
+        {
+            std::lock_guard<std::mutex> g(m_);
+            for (size_t i = 0; i < docs_.size(); ++i) {
+                DocRecord& r = docs_[i];
+                if (r.roomId != roomId || r.deletedAt != 0) continue;
+                r.deletedAt = now > 0 ? now : 1;
+                if (!file_.write(static_cast<uint32_t>(i), r)) return DocStatus::IO_ERROR;
+                removed.push_back(r.docId);
+            }
+            file_.flush();
+        }
+        for (size_t i = 0; i < removed.size(); ++i) engine_->setDocActive(removed[i], false);
+        return DocStatus::OK;
+    }
+
     DocStatus undoDelete(uint32_t userId, DocInfo& restored) {
         uint32_t docId = 0;
         {
@@ -136,6 +154,8 @@ public:
             Stack<uint32_t> skipped;
             while (!bin_.empty()) {
                 uint32_t id = bin_.pop();
+                RoomInfo room;
+                if (!rooms_->getRoom(docs_[id - 1].roomId, room)) continue;   // its room was deleted
                 if (docs_[id - 1].ownerId == userId) { docId = id; break; }
                 skipped.push(id);
             }
